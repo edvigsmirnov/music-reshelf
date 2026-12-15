@@ -1,0 +1,248 @@
+"""FastAPI app. Binds to localhost only.
+
+Local-only does not mean safe from the browser: any website you visit can send
+requests to http://127.0.0.1:8765. So every /api call must carry a per-run random
+token (injected into the served page, unreadable cross-origin; the custom header
+also forces a CORS preflight that we never approve), and the Host header must be
+localhost (blocks DNS-rebinding).
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .backend import AuthError, BackendError, YTMBackend, setup_browser_auth
+from .config import Config
+from .jobs import JobManager
+from .service import Library, OpError
+from .store import Store
+
+log = logging.getLogger("ytmo.server")
+STATIC = Path(__file__).parent / "static"
+
+
+class State:
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.token = secrets.token_urlsafe(24)
+        self.jobs = JobManager()
+        self.store = Store(cfg.db_file, cfg.snapshots_per_playlist)
+        self.lib: Library | None = None
+        self.account = ""
+        self.auth_error = ""
+        self.connect()
+
+    def connect(self) -> None:
+        cfg = self.cfg
+        try:
+            if cfg.demo:
+                from .fake import FakeBackend
+                backend: Any = FakeBackend(latency=0.03)
+            else:
+                backend = YTMBackend(cfg.auth_file, write_interval=cfg.write_interval_s,
+                                     read_interval=cfg.read_interval_s, retries=cfg.retries,
+                                     add_batch=cfg.add_batch, remove_batch=cfg.remove_batch)
+            self.account = backend.whoami()
+            self.lib = Library(backend, self.store, self.jobs, cfg)
+            self.auth_error = ""
+        except (AuthError, BackendError) as e:
+            self.lib = None
+            self.auth_error = str(e)
+
+
+def create_app(cfg: Config) -> FastAPI:
+    cfg.ensure()
+    st = State(cfg)
+    app = FastAPI(title="ytmo", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.ytmo = st
+    allowed_hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", "127.0.0.1", "localhost", "testserver"}
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.headers.get("host", "") not in allowed_hosts:
+            return JSONResponse({"error": "bad host"}, status_code=403)
+        if request.url.path.startswith("/api/") and request.url.path != "/api/backups/download":
+            if not secrets.compare_digest(request.headers.get("x-ytmo-token", ""), st.token):
+                return JSONResponse({"error": "bad token"}, status_code=403)
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    @app.exception_handler(OpError)
+    async def op_err(_: Request, e: OpError) -> JSONResponse:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    @app.exception_handler(AuthError)
+    async def auth_err(_: Request, e: AuthError) -> JSONResponse:
+        st.auth_error = str(e)
+        return JSONResponse({"error": str(e), "auth": True}, status_code=401)
+
+    @app.exception_handler(BackendError)
+    async def be_err(_: Request, e: BackendError) -> JSONResponse:
+        return JSONResponse({"error": str(e)}, status_code=502)
+
+    def lib() -> Library:
+        if st.lib is None:
+            raise HTTPException(401, st.auth_error or "Not signed in")
+        return st.lib
+
+    # ---------------------------------------------------------------- page
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = html.replace("__YTMO_TOKEN__", st.token).replace("__YTMO_VERSION__", __version__)
+        return HTMLResponse(html, headers={
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' https: data:; "
+                                       "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                                       "connect-src 'self'; frame-ancestors 'none'"})
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    # ---------------------------------------------------------------- auth
+
+    @app.get("/api/status")
+    def status() -> dict[str, Any]:
+        if st.lib is None and (cfg.demo or cfg.auth_file.exists()):
+            st.connect()  # e.g. we were offline at startup
+        return {"authed": st.lib is not None, "account": st.account, "error": st.auth_error,
+                "demo": cfg.demo, "version": __version__, "home": str(cfg.home)}
+
+    @app.post("/api/auth")
+    def auth(headers_raw: str = Body(..., embed=True)) -> dict[str, Any]:
+        if cfg.demo:
+            raise OpError("Demo mode - no sign-in needed")
+        setup_browser_auth(cfg.auth_file, headers_raw)
+        st.connect()
+        if st.lib is None:
+            raise AuthError(st.auth_error or "Sign-in failed")
+        return status()
+
+    # ---------------------------------------------------------------- reads
+
+    @app.get("/api/playlists")
+    def playlists(refresh: bool = False) -> list[dict[str, Any]]:
+        return lib().playlists(refresh)
+
+    @app.get("/api/playlists/{pid}")
+    def playlist(pid: str, refresh: bool = False) -> dict[str, Any]:
+        return lib().playlist(pid, refresh)
+
+    @app.post("/api/playlists")
+    def create(title: str = Body(...), description: str = Body(""), privacy: str = Body("PRIVATE")) -> dict:
+        if privacy not in ("PRIVATE", "UNLISTED", "PUBLIC"):
+            raise OpError("bad privacy value")
+        return {"id": lib().create_playlist(title, description, privacy)}
+
+    @app.get("/api/search")
+    def search(q: str, kind: str = "songs") -> list[dict[str, Any]]:
+        if not q.strip():
+            return []
+        return lib().search(q.strip(), kind)
+
+    @app.get("/api/albums/{browse_id}")
+    def album(browse_id: str, refresh: bool = False) -> dict[str, Any]:
+        return lib().album(browse_id, refresh)
+
+    @app.get("/api/artists/{channel_id}")
+    def artist(channel_id: str, refresh: bool = False) -> dict[str, Any]:
+        return lib().artist(channel_id, refresh)
+
+    @app.get("/api/find")
+    def find(q: str) -> list[dict[str, Any]]:
+        return lib().find_in_cache(q)
+
+    # ---------------------------------------------------------------- edits (jobs)
+
+    def _job(j: Any) -> dict[str, Any]:
+        return j.public()
+
+    @app.post("/api/ops/add")
+    def op_add(target: str = Body(...), videoIds: list[str] = Body(...), position: dict = Body(None),
+               allowDuplicates: bool = Body(False), label: str = Body("")) -> dict:
+        return _job(lib().add_tracks(target, videoIds, position, allowDuplicates, label))
+
+    @app.post("/api/ops/copy")
+    def op_copy(source: str = Body(...), refs: list[str] = Body(...), target: str = Body(...),
+                position: dict = Body(None), allowDuplicates: bool = Body(False)) -> dict:
+        return _job(lib().copy_entries(source, refs, target, position, allowDuplicates))
+
+    @app.post("/api/ops/move")
+    def op_move(source: str = Body(...), setVideoIds: list[str] = Body(...), target: str = Body(...),
+                position: dict = Body(None), allowDuplicates: bool = Body(False)) -> dict:
+        return _job(lib().move_entries(source, setVideoIds, target, position, allowDuplicates))
+
+    @app.post("/api/ops/remove")
+    def op_remove(items: dict[str, list[str]] = Body(..., embed=True), label: str = Body("")) -> dict:
+        items = {k: v for k, v in items.items() if v}
+        if not items:
+            raise OpError("Nothing selected")
+        return _job(lib().remove_entries(items, label))
+
+    @app.post("/api/ops/sort")
+    def op_sort(playlist: str = Body(...), key: str = Body(...), descending: bool = Body(False)) -> dict:
+        if key not in ("title", "artist", "album", "duration", "year", "reverse", "shuffle"):
+            raise OpError("unknown sort key")
+        return _job(lib().sort_playlist(playlist, key, descending))
+
+    @app.post("/api/dupes/scan")
+    def dupes(playlists: list[str] | None = Body(None), scope: str = Body("within"),
+              fuzzy: bool = Body(True), refresh: bool = Body(False)) -> dict:
+        return _job(lib().scan_duplicates(playlists, scope, fuzzy, 0 if refresh else 3600))
+
+    @app.post("/api/backup")
+    def backup() -> dict:
+        return _job(lib().backup())
+
+    @app.get("/api/backups/download")
+    def backup_download(name: str, token: str) -> FileResponse:
+        if not secrets.compare_digest(token, st.token):
+            raise HTTPException(403)
+        path = (cfg.backup_dir / name).resolve()
+        if path.parent != cfg.backup_dir.resolve() or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, filename=name, media_type="application/json")
+
+    # ---------------------------------------------------------------- snapshots / jobs / log
+
+    @app.get("/api/snapshots")
+    def snapshots(playlist: str | None = None) -> list[dict[str, Any]]:
+        return st.store.snapshots(playlist)
+
+    @app.post("/api/snapshots/{sid}/restore")
+    def restore(sid: int) -> dict:
+        try:
+            return _job(lib().restore_snapshot(sid))
+        except KeyError:
+            raise HTTPException(404, "snapshot not found") from None
+
+    @app.get("/api/jobs")
+    def jobs() -> list[dict[str, Any]]:
+        return [j.public() for j in st.jobs.all()]
+
+    @app.get("/api/jobs/{jid}")
+    def job(jid: int) -> dict[str, Any]:
+        j = st.jobs.get(jid)
+        if not j:
+            raise HTTPException(404)
+        return j.public() | {"result": j.result if j.status == "done" else None}
+
+    @app.post("/api/jobs/{jid}/cancel")
+    def cancel(jid: int) -> dict[str, bool]:
+        return {"ok": st.jobs.cancel(jid)}
+
+    @app.get("/api/history")
+    def history() -> list[dict[str, Any]]:
+        return st.store.history()
+
+    return app

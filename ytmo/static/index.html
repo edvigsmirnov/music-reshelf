@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ytmo · YouTube Music organizer</title>
+<link rel="stylesheet" href="/static/app.css?v=__YTMO_VERSION__">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ff4e45'/%3E%3Cpath d='M12 10v12l10-6z' fill='white'/%3E%3C/svg%3E">
+<script>window.YTMO = { token: "__YTMO_TOKEN__", version: "__YTMO_VERSION__" };</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">▶</span> ytmo <span class="ver" id="ver"></span><span class="demo-badge" id="demo-badge" hidden>DEMO</span></div>
+  <div class="find">
+    <input id="find" type="search" placeholder="Find a song in your loaded playlists…" autocomplete="off">
+    <div class="find-results" id="find-results" hidden></div>
+  </div>
+  <nav class="top-actions">
+    <button class="btn ghost" id="btn-dupes" title="Find duplicate songs">Duplicates</button>
+    <button class="btn ghost" id="btn-snaps" title="Snapshots taken before every change">Snapshots</button>
+    <button class="btn ghost" id="btn-history">History</button>
+    <button class="btn ghost" id="btn-backup" title="Export all playlists to a JSON file">Backup</button>
+    <button class="btn ghost" id="btn-panel" title="Show/hide the Add music panel">Add music</button>
+    <span class="account" id="account"></span>
+  </nav>
+</header>
+
+<div class="layout" id="layout">
+  <aside class="sidebar">
+    <div class="side-head">
+      <input id="pl-filter" type="search" placeholder="Filter playlists" autocomplete="off">
+      <button class="icon-btn" id="pl-refresh" title="Reload playlists and the open playlist from YouTube Music">↻</button>
+      <button class="icon-btn" id="pl-new" title="New playlist">＋</button>
+    </div>
+    <ul class="pl-list" id="pl-list"></ul>
+    <div class="side-hint">Drag tracks onto a playlist to <b>move</b> them.<br>Hold <kbd>Ctrl</kbd>/<kbd>Alt</kbd> to <b>copy</b>.</div>
+    <div class="resizer" data-resize="sidebar" title="Drag to resize · double-click to reset"></div>
+  </aside>
+
+  <main class="main" id="main">
+    <div class="empty-state" id="empty-state">
+      <h2>Pick a playlist</h2>
+      <p>Select a playlist on the left. Changes go straight to YouTube Music; a snapshot is saved before each one so you can roll back.</p>
+    </div>
+
+    <section class="pl-view" id="pl-view" hidden>
+      <div class="pl-head">
+        <div class="pl-title-wrap">
+          <h1 id="pl-title"></h1>
+          <div class="pl-meta" id="pl-meta"></div>
+        </div>
+        <div class="pl-actions">
+          <select id="sort-select" title="Reorder the playlist on YouTube Music">
+            <option value="">Sort playlist…</option>
+            <option value="artist">By artist → album → title</option>
+            <option value="album">By album → artist → title</option>
+            <option value="year">By release year (oldest first)</option>
+            <option value="year-desc">By release year (newest first)</option>
+            <option value="title">By title</option>
+            <option value="duration">By duration (shortest first)</option>
+            <option value="duration-desc">By duration (longest first)</option>
+            <option value="reverse">Reverse order</option>
+            <option value="shuffle">Shuffle</option>
+          </select>
+          <button class="btn ghost" id="pl-snaps">Snapshots</button>
+          <a class="btn ghost" id="pl-open" target="_blank" rel="noopener">Open in YT Music ↗</a>
+          <button class="icon-btn" id="pl-reload" title="Reload from YouTube Music">↻</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <input id="tr-filter" type="search" placeholder="Filter tracks (title, artist, album)" autocomplete="off">
+        <div class="viewsort" id="viewsort" hidden>
+          <span id="viewsort-label"></span>
+          <button class="btn small" id="viewsort-apply">Save this order to playlist</button>
+          <button class="btn small ghost" id="viewsort-clear">Back to playlist order</button>
+        </div>
+        <div class="selbar" id="selbar" hidden>
+          <span id="sel-count"></span>
+          <button class="btn small" id="sel-move">Move to…</button>
+          <button class="btn small" id="sel-copy">Copy to…</button>
+          <button class="btn small" id="sel-top" title="Move selection to the top">⤒ Top</button>
+          <button class="btn small" id="sel-bottom" title="Move selection to the bottom">⤓ Bottom</button>
+          <button class="btn small danger" id="sel-remove">Remove</button>
+          <button class="btn small ghost" id="sel-clear">Clear</button>
+        </div>
+      </div>
+
+      <div class="table-wrap" id="table-wrap">
+        <table class="tracks" id="tracks">
+          <thead>
+            <tr>
+              <th class="c-chk"><input type="checkbox" id="chk-all" title="Select all visible"></th>
+              <th class="c-n sortable" data-k="pos">#</th>
+              <th class="c-title sortable" data-k="title">Title</th>
+              <th class="c-artist sortable" data-k="artist">Artist</th>
+              <th class="c-album sortable" data-k="album">Album</th>
+              <th class="c-dur sortable" data-k="duration">Time</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div class="drop-end" id="drop-end">Drop here to place at the end</div>
+      </div>
+    </section>
+  </main>
+
+  <aside class="panel" id="panel">
+    <div class="resizer" data-resize="panel" title="Drag to resize · double-click to reset"></div>
+    <div class="panel-head">
+      <div class="tabs">
+        <button class="tab active" data-kind="songs">Songs</button>
+        <button class="tab" data-kind="albums">Albums</button>
+        <button class="tab" data-kind="videos">Videos</button>
+        <button class="tab" data-kind="artists">Artists</button>
+      </div>
+      <form id="search-form" class="search-form">
+        <input id="search-q" type="search" placeholder="Search YouTube Music" autocomplete="off">
+      </form>
+      <label class="insert-at">Insert
+        <select id="insert-at">
+          <option value="end">at the end</option>
+          <option value="top">at the top</option>
+          <option value="before-sel">before the selected track</option>
+          <option value="after-sel">after the selected track</option>
+        </select>
+      </label>
+    </div>
+    <div class="results" id="results">
+      <div class="muted pad">Search for songs, albums or artists, then drag them into the playlist at the exact spot, or use <b>＋</b>.</div>
+    </div>
+  </aside>
+</div>
+
+<div class="dock" id="dock"></div>
+<div class="toasts" id="toasts"></div>
+
+<!-- modals -->
+<div class="modal-bg" id="modal-bg" hidden>
+  <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+</div>
+
+<div class="auth" id="auth" hidden>
+  <div class="auth-card">
+    <h1><span class="logo">▶</span> Connect YouTube Music</h1>
+    <p class="muted" id="auth-error"></p>
+    <ol>
+      <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener">music.youtube.com</a> in your browser, signed in to your account.</li>
+      <li>Open DevTools (<kbd>F12</kbd>) → <b>Network</b> tab, type <code>browse</code> in the filter box.</li>
+      <li>Click <b>Library</b> (or anything) in YT Music so a <code>POST</code> request to <code>/youtubei/v1/browse</code> shows up. Select it.</li>
+      <li><b>Chrome/Edge:</b> right-click the <code>browse</code> row → Copy → <i>Copy as cURL</i> (cmd or bash, either works).<br><b>Firefox:</b> right-click → Copy Value → <i>Copy as cURL</i>, or Headers tab → Request Headers → <i>Raw</i> → copy all.</li>
+      <li>Paste below. It must contain the <code>cookie</code> and <code>authorization: SAPISIDHASH …</code> values.</li>
+    </ol>
+    <textarea id="auth-headers" placeholder="curl 'https://music.youtube.com/youtubei/v1/browse?…' -H 'authorization: SAPISIDHASH …' -b '…'&#10;&#10;— or raw request headers —" spellcheck="false"></textarea>
+    <div class="auth-foot">
+      <span class="muted small">Stored only on this computer in <code id="auth-home"></code>/browser.json. It stays valid until you sign out of that browser session.</span>
+      <button class="btn primary" id="auth-save">Connect</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=__YTMO_VERSION__"></script>
+</body>
+</html>

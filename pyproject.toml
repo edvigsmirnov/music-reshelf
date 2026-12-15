@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytmo"
+version = "0.1.0"
+description = "YouTube Music organizer: a local web UI for bulk-editing, sorting and de-duplicating your playlists"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "ytmusicapi>=1.10",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+ytmo = "ytmo.__main__:main"
+
+[tool.setuptools]
+packages = ["ytmo"]
+
+[tool.setuptools.package-data]
+ytmo = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

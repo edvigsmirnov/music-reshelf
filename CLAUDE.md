@@ -1,0 +1,49 @@
+# ytmo
+
+Local web app for editing YouTube Music playlists: FastAPI backend over ytmusicapi, vanilla JS front end with no build
+step. Features, edit safety rules and file layout are in [README.md](README.md). Git repository on `main`, no remote yet.
+
+## Run and install
+
+- The `ytmo` command is a pipx editable install of this folder (`pipx install --force --editable .`). It runs from the
+  source, so front-end changes show on a browser reload; Python changes need a restart of `ytmo`.
+- The user's own instance runs on port 8765 against their real account, with data in `~/.ytmo` (`browser.json`
+  credentials, `cache.db`). Never send edit requests to it and never touch `browser.json`. Read-only API calls are fine
+  for diagnosis: GET the page, take the token from `window.YTMO = { token: "..." }`, send it as the `X-YTMO-Token`
+  header. Jobs and their logs live only in that process's memory (`GET /api/jobs`); `oplog` in `cache.db` records only
+  finished operations.
+- Demo mode (`ytmo --demo`) runs against `ytmo/fake.py`, an in-memory library; its cache is `demo.db` in the data
+  directory. `.claude/launch.json` defines `ytmo-demo`: source code, port 8766, data directory in the session
+  scratchpad. Use it with `preview_start` to verify changes like a user.
+- In the browser pane, sort and other confirm dialogs block: set `window.confirm = () => true` before triggering them.
+
+## Tests
+
+- pytest is not in the pipx venv. Use a separate venv: `python3 -m venv <dir> && <dir>/bin/pip install -e ".[dev]"`,
+  then `<dir>/bin/python -m pytest -q -p no:cacheprovider tests` (about 6 s).
+- Tests run against `FakeBackend(seed=3)`. Its catalog and library come from one seeded `random.Random`: adding or
+  removing an `rng` call in `fake.py` changes every fixture playlist and can break unrelated tests.
+- The front end has no tests; verify it in the demo app.
+
+## Code facts and pitfalls
+
+- Every edit goes through `Library` in `service.py`: fresh read, snapshot, paced writes, read back and verify. New
+  operations follow the same pattern and run as jobs on the single worker in `jobs.py`.
+- `store.py` creates tables with `CREATE TABLE IF NOT EXISTS`, which never changes an existing table. A column added
+  to an existing table also goes into `ADDED_COLUMNS`, which adds it to older `cache.db` files on start; rows saved
+  before have it as NULL.
+- Browsing reads come from the SQLite cache. `openPlaylist` in `app.js` shows the cached copy, then refetches with
+  `?refresh=true` when it is older than 15 seconds; the page also refetches when its tab becomes visible again. A
+  playlist changed in YouTube Music only shows after such a refetch.
+- Playlist entries from ytmusicapi carry `albumId` but no year. Release-year sort looks each album up with
+  `get_album` once and caches year, release type and track order in the `albums` table, and the whole album in its
+  `data` column. `GET /api/albums/{id}` and `GET /api/artists/{id}` serve the cache unless `?refresh=true`.
+- An artist's id from `search(filter="artists")` differs from the `channelId` that `get_artist` returns; both work.
+  `get_artist` shelves show at most 10 releases; a shelf with `params` needs `get_artist_albums` for the full list,
+  and items of the albums shelf carry no `type`.
+- Track dicts sent to the front end carry `songKey` (`song_key` in `planning.py`): equal for versions of one song.
+- All responses are sent with `Cache-Control: no-store`, so the browser never serves stale static files.
+- Liked Music (`LM`) and `SE` are read-only (`READONLY_IDS` in `backend.py`); owned playlists whose entries lack
+  `setVideoId` are treated as read-only too.
+- The ytmusicapi version in the pipx venv is what the real backend uses; a "Unexpected response layout" error means
+  YouTube changed something and ytmusicapi needs an update.
