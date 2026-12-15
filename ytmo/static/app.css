@@ -196,6 +196,14 @@ body.dragging .drop-end { opacity: 1; }
 .chip.active { background: var(--text); border-color: var(--text); color: #111; }
 .chip:disabled { opacity: .4; cursor: default; }
 .chip-n { opacity: .65; }
+.disco-missing { flex-basis: 100%; display: flex; gap: 8px; align-items: center; min-height: 26px; }
+.disco-missing:empty { display: none; }
+.mark { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
+.mark.exact { color: var(--ok); font-size: 13px; }
+.mark.other { color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.ok-text { color: var(--ok); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--sel-line); font: inherit; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
 .r-num { width: 22px; color: var(--muted); font-size: 12px; text-align: right; flex: none; }
 
 /* ---------- dock / toasts */

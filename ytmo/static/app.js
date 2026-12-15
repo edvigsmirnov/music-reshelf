@@ -202,6 +202,7 @@ function showPlaylist(data, keepSel) {
   renderPlaylists();
   renderPlaylist();
   $("#table-wrap").scrollTop = switched ? 0 : prevScroll;
+  updatePanelMarks();
 }
 
 function rowKeyOf(t, i) { return t.setVideoId || `idx:${i ?? S.current.tracks.indexOf(t)}`; }
@@ -671,9 +672,75 @@ function albumItemHtml(key, r, sub) {
   return `
     <div class="r-item album" draggable="true" data-r="${esc(key)}" title="Click to show tracks · drag to add the whole ${kind}">
       ${img(r.thumb)}
-      <div class="r-main"><div class="r-title">${esc(r.title)}</div><div class="r-sub">${esc(sub)}</div></div>
+      <div class="r-main"><div class="r-title">${esc(r.title)}</div><div class="r-sub">${esc(sub)}<span class="rel-status" data-status="${esc(key)}"></span></div></div>
       <button class="icon-btn" data-add="${esc(key)}" title="Add whole ${kind}">＋</button>
     </div><div class="r-album-tracks" id="alb-${esc(key)}" hidden></div>`;
+}
+
+// ------------------------------------------------------------------ in-playlist state of panel tracks
+// Matching uses the server's songKey, so the panel and the duplicate finder agree on "same song".
+let indexedPlaylist = null;
+let playlistIndex = null;
+function currentPlaylistIndex() {
+  if (!S.current) return null;
+  if (indexedPlaylist !== S.current) {
+    indexedPlaylist = S.current;
+    playlistIndex = { videoIds: new Set(S.current.tracks.map((t) => t.videoId)), songKeys: new Set(S.current.tracks.map((t) => t.songKey)) };
+  }
+  return playlistIndex;
+}
+
+// "exact" (this video is in the open playlist), "other" (another version of the song is) or "" (neither)
+function presenceOf(t) {
+  const index = currentPlaylistIndex();
+  if (!index) return "";
+  if (index.videoIds.has(t.videoId)) return "exact";
+  return t.songKey && index.songKeys.has(t.songKey) ? "other" : "";
+}
+
+function markHtml(presence) {
+  if (presence === "exact") return `<span class="mark exact" title="In the open playlist">✓</span>`;
+  if (presence === "other") return `<span class="mark other" title="Another version of this song is in the open playlist">other version</span>`;
+  return "";
+}
+
+// Tracks of a release that the open playlist lacks, one per song.
+function missingTracks(tracks) {
+  const seen = new Set();
+  return tracks.filter((t) => {
+    if (presenceOf(t) || seen.has(t.songKey)) return false;
+    seen.add(t.songKey);
+    return true;
+  });
+}
+
+function releaseStatusHtml(key) {
+  const r = searchCache.get(key);
+  if (!S.current || !r || !r.tracks) return "";
+  const present = r.tracks.filter((t) => presenceOf(t)).length;
+  const missing = missingTracks(r.tracks).length;
+  if (!missing) return ` · <span class="ok-text">✓ all in playlist</span>`;
+  const have = present ? `${present} of ${r.tracks.length} in playlist` : "none in playlist";
+  return ` · ${have} · <button class="link-btn" data-addmissing="${esc(key)}" title="Add the songs the playlist lacks">＋ ${missing} missing</button>`;
+}
+
+function panelTrackOf(item) {
+  if (item.dataset.at) {
+    const [key, ti] = item.dataset.at.split(":");
+    return searchCache.get(key).tracks[+ti];
+  }
+  const r = searchCache.get(item.dataset.r);
+  return r && r.type === "track" ? r : null;
+}
+
+// Refreshes every ✓, "other version" and release count in the panel against the open playlist.
+function updatePanelMarks() {
+  $$("#results [data-mark]").forEach((el) => {
+    const t = panelTrackOf(el.closest(".r-item"));
+    el.innerHTML = t ? markHtml(presenceOf(t)) : "";
+  });
+  $$("#results [data-status]").forEach((el) => { el.innerHTML = releaseStatusHtml(el.dataset.status); });
+  if (S.artist) updateAddAllMissing();
 }
 
 function renderSearchResults() {
@@ -690,10 +757,11 @@ function renderSearchResults() {
     return `
     <div class="r-item" draggable="true" data-r="${i}">
       ${img(r.thumb)}
-      <div class="r-main"><div class="r-title">${esc(r.title)}${typeBadge(r.videoType)}</div><div class="r-sub">${esc([r.artists, r.album].filter(Boolean).join(" · "))}${r.duration ? " · " + fmtDur(r.duration) : ""}</div></div>
+      <div class="r-main"><div class="r-title">${esc(r.title)}${typeBadge(r.videoType)}<span data-mark></span></div><div class="r-sub">${esc([r.artists, r.album].filter(Boolean).join(" · "))}${r.duration ? " · " + fmtDur(r.duration) : ""}</div></div>
       <button class="icon-btn" data-add="${i}" title="Add to current playlist">＋</button>
     </div>`;
   }).join("");
+  updatePanelMarks();
 }
 
 async function albumTracks(key) {
@@ -710,7 +778,7 @@ function renderAlbumTracks(key, tracks) {
   return `<div class="r-album-bar"><button class="btn small" data-addall="${esc(key)}">＋ Add all ${tracks.length}</button><span class="muted small">or drag the ${kind} or single tracks</span></div>` +
     tracks.map((t, ti) => `<div class="r-item" draggable="true" data-at="${esc(key)}:${ti}">
       <span class="r-num">${ti + 1}</span>
-      <div class="r-main"><div class="r-title">${esc(t.title)}</div><div class="r-sub">${esc(t.artists)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div></div>
+      <div class="r-main"><div class="r-title">${esc(t.title)}<span data-mark></span></div><div class="r-sub">${esc(t.artists)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div></div>
       <button class="icon-btn" data-addt="${esc(key)}:${ti}" title="Add">＋</button></div>`).join("");
 }
 
@@ -721,6 +789,7 @@ async function expandRelease(key) {
   if (!searchCache.get(key).tracks) box.innerHTML = `<div class="pad muted">Loading…</div>`;
   const tracks = await albumTracks(key);
   box.innerHTML = renderAlbumTracks(key, tracks);
+  updatePanelMarks();
 }
 
 // ------------------------------------------------------------------ artist discography
@@ -779,22 +848,65 @@ function renderArtist() {
         <button class="chip${discoPrefs.unfolded ? "" : " active"}" data-disco="compact">Compact</button>
         <button class="chip${discoPrefs.unfolded ? " active" : ""}" data-disco="unfolded" title="Show the tracks of every release">Unfolded</button>
       </div>
+      <div class="disco-missing" id="disco-missing"></div>
     </div>` +
     (releases.length ? releases.map((r) => albumItemHtml(r.browseId, searchCache.get(r.browseId), [r.releaseType, r.year].filter(Boolean).join(" · "))).join("")
       : `<div class="pad muted">No releases of this type.</div>`);
-  if (discoPrefs.unfolded) unfoldReleases(releases.map((r) => r.browseId));
-  else unfoldRun++;
+  updatePanelMarks();
+  loadReleases(releases.map((r) => r.browseId));
 }
 
-// One album read at a time: unfolding a large discography must not fire dozens of requests at once.
+// Loads the tracks of every shown release, so counts and "missing" show without opening each one; unfolded, it
+// also opens them. One album read at a time, so a large discography never fires dozens of requests at once.
 // A newer render of the panel ends the loop, so two loops never fetch side by side.
-let unfoldRun = 0;
-async function unfoldReleases(keys) {
-  const run = ++unfoldRun;
+let releaseLoadRun = 0;
+async function loadReleases(keys) {
+  const run = ++releaseLoadRun;
   for (const key of keys) {
-    if (run !== unfoldRun || !S.artist) return;
-    try { await expandRelease(key); } catch (e) { toast(e.message, true); return; }
+    if (run !== releaseLoadRun || !S.artist) return;
+    try {
+      if (discoPrefs.unfolded) await expandRelease(key);
+      else { await albumTracks(key); updatePanelMarks(); }
+    } catch (e) { toast(e.message, true); return; }
   }
+}
+
+// One track per missing song over the shown releases, in their shown order. A song on several releases is taken
+// from an album before an EP before a single, so a discography playlist gets album versions.
+function allMissingTracks() {
+  const releases = visibleReleases().map((r) => searchCache.get(r.browseId));
+  const rank = (r) => RELEASE_TYPE_ORDER[r.albumType] ?? 3;
+  const best = new Map();  // songKey -> {rank, track}
+  for (const r of releases) {
+    for (const t of missingTracks(r.tracks || [])) {
+      const kept = best.get(t.songKey);
+      if (!kept || rank(r) < kept.rank) best.set(t.songKey, { rank: rank(r), track: t });
+    }
+  }
+  const chosen = new Set([...best.values()].map((x) => x.track));
+  return releases.flatMap((r) => (r.tracks || []).filter((t) => chosen.has(t)));
+}
+
+function updateAddAllMissing() {
+  const box = $("#disco-missing");
+  if (!box) return;
+  const releases = visibleReleases();
+  const loaded = releases.filter((r) => searchCache.get(r.browseId)?.tracks).length;
+  let html;
+  if (!S.current) html = `<span class="muted small">Open a playlist to see what it lacks</span>`;
+  else if (loaded < releases.length) html = `<span class="muted small">Checking releases… ${loaded} of ${releases.length}</span>`;
+  else {
+    const n = allMissingTracks().length;
+    html = n ? `<button class="btn small primary" data-disco="addmissing">＋ Add all missing (${n})</button><span class="muted small">to “${esc(S.current.title)}”</span>`
+      : `<span class="ok-text small">✓ “${esc(S.current.title)}” has every song shown</span>`;
+  }
+  box.innerHTML = html;
+}
+
+function addTracksToCurrent(tracks, label) {
+  if (!S.current || !S.current.owned) return toast("Open one of your own playlists first", true);
+  if (!tracks.length) return toast("Nothing missing");
+  return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds: tracks.map((t) => t.videoId), position: insertPosition(), label }));
 }
 
 $("#results").addEventListener("click", (e) => {
@@ -805,8 +917,9 @@ $("#results").addEventListener("click", (e) => {
   const control = e.target.closest("[data-disco]");
   if (!control) return;
   const action = control.dataset.disco;
-  if (action === "back") { S.artist = null; unfoldRun++; return renderSearchResults(); }
+  if (action === "back") { S.artist = null; releaseLoadRun++; return renderSearchResults(); }
   if (action === "refresh") return openArtist(S.artist.browseId, { refresh: true });
+  if (action === "addmissing") return guard(addTracksToCurrent)(allMissingTracks(), `missing songs of ${S.artist.name}`);
   if (action === "order") discoPrefs.newestFirst = !discoPrefs.newestFirst;
   if (action === "compact") discoPrefs.unfolded = false;
   if (action === "unfolded") discoPrefs.unfolded = true;
@@ -831,6 +944,11 @@ $("#results").addEventListener("click", guard(async (e) => {
   const add = e.target.closest("[data-add]");
   const addTrack = e.target.closest("[data-addt]");
   const addAll = e.target.closest("[data-addall]");
+  const addMissing = e.target.closest("[data-addmissing]");
+  if (addMissing) {
+    const r = searchCache.get(addMissing.dataset.addmissing);
+    return addTracksToCurrent(missingTracks(r.tracks), `missing songs of ${releaseWord(r)} “${r.title}”`);
+  }
   if (add || addTrack || addAll) {
     if (!S.current || !S.current.owned) return toast("Open one of your own playlists first", true);
     let videoIds, label;
