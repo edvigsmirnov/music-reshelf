@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import logging
 import secrets
+import subprocess
+import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -22,12 +24,16 @@ from . import __version__, signin
 from .backend import AuthError, BackendError, YTMBackend, setup_browser_auth
 from .config import Config
 from .jobs import JobManager
+from .launcher import helper_folder
 from .service import Library, OpError
 from .store import Store
+from .updates import UpdateCheck, upgrade_command
+
+if TYPE_CHECKING:
+    import uvicorn
 
 log = logging.getLogger("music_reshelf.server")
 STATIC = Path(__file__).parent / "static"
-HELPER = Path(__file__).parent / "helper"  # the browser helper extension, loaded unpacked from this folder
 
 
 class State:
@@ -39,6 +45,8 @@ class State:
         self.lib: Library | None = None
         self.account = ""
         self.auth_error = ""
+        self.stop_server: Callable[[], None] | None = None  # set by create_server
+        self.update_check: UpdateCheck | None = None  # set by create_app
         self.connect()
 
     def connect(self) -> None:
@@ -60,9 +68,14 @@ class State:
             self.auth_error = str(e)
 
 
-def create_app(cfg: Config) -> FastAPI:
+def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
+    """The Music ReShelf app. `/api/status` names a newer release from `update_check`; when None and
+    `cfg.check_updates` is set, one kept in `cfg.update_file` is used (`create_server` runs its daily check)."""
     cfg.ensure()
     st = State(cfg)
+    if update_check is None and cfg.check_updates:
+        update_check = UpdateCheck(cfg.update_file)
+    st.update_check = update_check
     app = FastAPI(title="Music ReShelf", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.reshelf = st
     allowed_hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", "127.0.0.1", "localhost", "testserver"}
@@ -118,8 +131,10 @@ def create_app(cfg: Config) -> FastAPI:
     def status() -> dict[str, Any]:
         if st.lib is None and (cfg.demo or cfg.auth_file.exists()):
             st.connect()  # e.g. we were offline at startup
+        newer = st.update_check.newer_version() if st.update_check else None
         return {"authed": st.lib is not None, "account": st.account, "error": st.auth_error,
-                "demo": cfg.demo, "version": __version__, "home": str(cfg.home), "helper": str(HELPER)}
+                "demo": cfg.demo, "version": __version__, "home": str(cfg.home), "helper": str(helper_folder(cfg.home)),
+                "update": {"version": newer, "command": upgrade_command()} if newer else None}
 
     def replace_credentials(write: Callable[[], None]) -> dict[str, Any]:
         """Run `write` (which rewrites browser.json) and connect with the result. When that fails, the previous
@@ -278,6 +293,23 @@ def create_app(cfg: Config) -> FastAPI:
     def cancel(jid: int) -> dict[str, bool]:
         return {"ok": st.jobs.cancel(jid)}
 
+    @app.post("/api/shortcut")
+    def add_app_shortcut() -> dict[str, str]:
+        from .shortcut import add_shortcut, start_arguments
+
+        try:
+            return {"path": str(add_shortcut(start_arguments(cfg)))}
+        except (OSError, subprocess.CalledProcessError) as e:
+            raise OpError(f"Could not add Music ReShelf to the app menu: {e}") from e
+
+    @app.post("/api/quit")
+    def quit_app() -> dict[str, Any]:
+        if st.stop_server is None:
+            raise HTTPException(409, "This app does not run as a server and cannot quit")
+        cancelled = st.jobs.cancel_active(wait_seconds=10)
+        st.stop_server()  # the server finishes this response, then exits
+        return {"ok": True, "cancelled": cancelled}
+
     @app.get("/api/history")
     def history() -> list[dict[str, Any]]:
         return st.store.history()
@@ -290,3 +322,19 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(404, "operation not found") from None
 
     return app
+
+
+def create_server(cfg: Config) -> uvicorn.Server:
+    """The app in a `uvicorn.Server` on `cfg.host`:`cfg.port`; `POST /api/quit` makes its `run()` return. With
+    `cfg.check_updates`, a daemon thread asks PyPI for a newer release once a day."""
+    import uvicorn
+
+    app = create_app(cfg)
+    # log_config=None: uvicorn logs through the app's handlers (and log file) and never asks a missing console for
+    # colours, which fails under Windows pythonw.
+    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning", log_config=None))
+    st: State = app.state.reshelf
+    st.stop_server = lambda: setattr(server, "should_exit", True)
+    if st.update_check is not None:
+        threading.Thread(target=st.update_check.keep_checking, name="update-check", daemon=True).start()
+    return server

@@ -110,6 +110,21 @@ class JobManager:
             job.finished = time.time()
         return True
 
+    def cancel_active(self, wait_seconds: float) -> int:
+        """Cancel every queued and running job, then wait up to `wait_seconds` in all for them to settle.
+
+        A running job stops at its next cancel check, after the request in flight. Returns how many jobs were
+        cancelled.
+        """
+        cancelled = [j.id for j in list(self._jobs.values()) if self.cancel(j.id)]
+        end = time.time() + wait_seconds
+        for jid in cancelled:
+            try:
+                self.wait(jid, timeout=max(0.0, end - time.time()))
+            except TimeoutError:
+                break
+        return len(cancelled)
+
     def wait(self, jid: int, timeout: float = 60.0) -> Job:
         """Block until a job finishes (tests / CLI)."""
         end = time.time() + timeout

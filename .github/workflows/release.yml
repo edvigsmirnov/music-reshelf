@@ -1,0 +1,152 @@
+# Publishes to PyPI and attaches the installers when a GitHub Release is published. PyPI trusts this file through
+# its trusted publisher entry (workflow release.yml, environment pypi), so renaming the file or the environment
+# needs that entry changed too.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    name: tag matches the package version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare the release tag with __version__
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(python3 -c 'import music_reshelf; print(music_reshelf.__version__)')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Release tag $TAG does not match v$version from music_reshelf/__init__.py"
+            exit 1
+          fi
+
+  tests:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    name: build distributions and the helper zip
+    needs: [check-version, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build --outdir dist
+      - name: Zip the browser helper
+        run: python tools/build_extension.py --out helper-dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: python-package-distributions
+          path: dist/
+      - uses: actions/upload-artifact@v5
+        with:
+          name: browser-helper
+          path: helper-dist/
+
+  publish-to-pypi:
+    name: publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/music-reshelf
+    permissions:
+      id-token: write  # trusted publishing; no PyPI token is stored
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: python-package-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  installers:
+    name: installer (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest available Ubuntu: the launcher needs at least the glibc of the build machine's symbols.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            smoke: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            smoke: true
+          # Cross-built on the arm64 runner, so it is not started here.
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            smoke: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            smoke: true
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/download-artifact@v6
+        with:
+          name: python-package-distributions
+          path: dist/
+      - name: Add the Rust target
+        run: rustup target add "$TARGET"
+        shell: bash
+      - name: Build the launcher with the release's wheel
+        shell: bash
+        run: python tools/build_launcher.py --wheel dist/*.whl --target "$TARGET" --out installers
+      - name: Start, check and quit the launcher
+        if: matrix.smoke
+        shell: bash
+        # The macOS zip is unpacked first, which also checks that its entry keeps the executable bit.
+        run: |
+          launcher=$(echo installers/music-reshelf-*)
+          if [[ $launcher == *.zip ]]; then
+            unzip -q "$launcher" -d unpacked
+            launcher=$(echo unpacked/music-reshelf-*)
+          fi
+          python tools/smoke_start.py --launcher --command "$launcher" --version "${TAG#v}"
+      - name: Upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  attach-helper:
+    name: attach the helper zip to the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: browser-helper
+          path: helper-dist/
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" helper-dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber

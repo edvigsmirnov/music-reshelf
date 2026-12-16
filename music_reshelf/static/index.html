@@ -24,6 +24,19 @@
     <span class="top-sep"></span>
     <button class="btn ghost toggle" id="btn-panel" title="Show/hide the Add music panel" aria-pressed="true">Add music</button>
     <span class="account" id="account"></span>
+    <div class="app-menu-wrap">
+      <button class="icon-btn" id="btn-menu" title="Music ReShelf menu" aria-haspopup="menu" aria-expanded="false">⋯</button>
+      <div class="app-menu" id="app-menu" role="menu" hidden>
+        <div class="app-menu-version muted small" id="app-menu-version"></div>
+        <div class="app-menu-update small" id="app-menu-update" hidden>
+          <div><b id="update-version"></b> is out. To update, quit Music ReShelf and run in a terminal:</div>
+          <div class="update-command-row"><code id="update-command"></code><button class="btn small" data-copy="#update-command">Copy</button></div>
+          <div class="muted">Then start Music ReShelf again.</div>
+        </div>
+        <button class="app-menu-item" role="menuitem" id="menu-shortcut" title="Start Music ReShelf from your app menu, without a terminal">Add to app menu</button>
+        <button class="app-menu-item" role="menuitem" id="menu-quit">Quit Music ReShelf</button>
+      </div>
+    </div>
   </nav>
 </header>
 
@@ -151,6 +164,13 @@
 </div>
 <div class="modal-bg confirm-bg" id="confirm-bg" hidden></div>
 
+<div class="auth" id="stopped" hidden>
+  <div class="auth-card">
+    <h1><img class="logo" src="/static/icons/music-reshelf-glyph.svg" alt=""> Music ReShelf has stopped</h1>
+    <p class="muted">Start it again from your app menu or with <code>music-reshelf</code> in a terminal. You can close this tab.</p>
+  </div>
+</div>
+
 <div class="auth" id="auth" hidden>
   <div class="auth-card">
     <h1><img class="logo" src="/static/icons/music-reshelf-glyph.svg" alt=""> Connect YouTube Music</h1>
@@ -208,6 +228,7 @@
     </div>
     </details>
     <p class="muted small">Only your YouTube sign-in is read from the browser, and it is stored only on this computer in <code id="auth-home"></code>/browser.json. It stays valid until you sign out of that browser session.</p>
+    <div class="auth-foot"><button class="btn ghost small" id="auth-quit">Quit Music ReShelf</button></div>
   </div>
 </div>
 

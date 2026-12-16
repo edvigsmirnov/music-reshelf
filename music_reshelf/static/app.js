@@ -88,6 +88,8 @@ async function boot() {
   S.status = st;
   $("#demo-badge").hidden = !st.demo;
   $("#auth-home").textContent = st.home;
+  showUpdate(st.update);
+  announceUpdate(st.update);
   if (!st.authed) return showAuth(st.error);
   $("#account").textContent = st.account || "";
   $("#auth").hidden = true;
@@ -102,7 +104,7 @@ function showAuth(err) {
   $("#auth-done").hidden = true;
   $("#auth-browser-flow").hidden = false;
   $("#auth-other").hidden = false;
-  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except requests to YouTube Music.";
+  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except requests to YouTube Music and a daily version check on pypi.org.";
   loadBrowsers().catch((e) => authMessage(e.message || String(e)));
   findHelper().then((id) => {
     signin.helper = id;
@@ -216,8 +218,9 @@ function offerHelper() {
   $("#auth-helper-tip").hidden = false;
 }
 
-// Browser pages such as chrome://extensions cannot be opened from a link, so the tip offers to copy them.
-$("#auth-helper-tip").addEventListener("click", async (e) => {
+// A [data-copy] button copies the text of the element its value selects, such as a chrome://extensions page that
+// no link can open, or a command to run.
+document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-copy]");
   if (!btn) return;
   const text = $(btn.dataset.copy);
@@ -1721,6 +1724,63 @@ const showHistory = guard(async (onlyCurrent) => {
   }));
 });
 $("#btn-history").onclick = () => showHistory(false);
+
+function setMenuOpen(open) {
+  $("#app-menu").hidden = !open;
+  $("#btn-menu").setAttribute("aria-expanded", String(open));
+}
+// `update` is /api/status's newer release ({version, command}) or null: a dot on the menu button and a menu line.
+function showUpdate(update) {
+  $("#btn-menu").classList.toggle("has-update", !!update);
+  $("#app-menu-update").hidden = !update;
+  if (!update) return;
+  $("#update-version").textContent = `Music ReShelf ${update.version}`;
+  $("#update-command").textContent = update.command;
+}
+
+// A toast once per newer release, so a dismissed one does not come back on every start.
+function announceUpdate(update) {
+  if (!update || localStorage.getItem("reshelf.updateShown") === update.version) return;
+  localStorage.setItem("reshelf.updateShown", update.version);
+  // Opened after the click has bubbled up, since a click outside the menu closes it.
+  toast(`Music ReShelf ${update.version} is out`, false, { label: "How to update", run: () => setTimeout(openMenu) });
+}
+
+function openMenu() {
+  $("#app-menu-version").textContent = `Music ReShelf ${window.RESHELF.version}`;
+  setMenuOpen(true);
+  // The daily check runs in the background, so a release found after the page loaded shows on the next open.
+  api("GET", "/api/status").then((st) => showUpdate(st.update), () => {});
+}
+$("#btn-menu").onclick = () => ($("#app-menu").hidden ? openMenu() : setMenuOpen(false));
+document.addEventListener("click", (e) => { if (!e.target.closest(".app-menu-wrap")) setMenuOpen(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#app-menu").hidden) setMenuOpen(false); });
+
+// Stops the server, which cancels running changes first; the page then shows that the app has stopped.
+async function quitApp() {
+  setMenuOpen(false);
+  if (jobsActive() && !await askConfirm({
+    title: "Quit while a change is running?",
+    text: "The running change stops after its current step. History keeps a snapshot of the playlist from before it.",
+    ok: "Quit", danger: true,
+  })) return;
+  try {
+    await api("POST", "/api/quit");
+  } catch (e) {
+    toast(e.message || String(e), true);
+    return;
+  }
+  clearTimeout(S.pollTimer);
+  S.jobs.clear();
+  $("#stopped").hidden = false;
+}
+$("#menu-quit").onclick = quitApp;
+$("#menu-shortcut").onclick = guard(async () => {
+  setMenuOpen(false);
+  const { path } = await api("POST", "/api/shortcut");
+  toast(`Added to your app menu: ${path}`);
+});
+$("#auth-quit").onclick = quitApp;
 $("#pl-history").onclick = () => showHistory(true);
 
 $("#btn-backup").onclick = guard(async () => {

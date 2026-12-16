@@ -19,9 +19,47 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 - Demo mode (`music-reshelf --demo`) runs against `music_reshelf/fake.py`, an in-memory library; its cache is
   `demo.db` in the data directory. `.claude/launch.json` is git-ignored (machine paths); locally it defines
   `music-reshelf-demo`: source code, port 8766, data directory in a session scratchpad. Use it with `preview_start` to
-  verify changes like a user.
+  verify changes like a user. When another session holds 8766, `preview_start` rewrites `--port` to a free port.
+- A start on a port where Music ReShelf already answers opens the browser there and exits (`port_holder` in
+  `__main__.py`). The server runs as `create_server` in `server.py`; `POST /api/quit` (the app's Quit) cancels
+  running jobs, waits up to 10 s for them, then stops it.
+- `shortcut.py` writes the app-menu entry (`--add-shortcut`, `POST /api/shortcut`): Linux into
+  `$XDG_DATA_HOME/applications`, macOS into `~/Applications`, Windows through PowerShell (untested on this machine).
+  Any check that makes one sets `XDG_DATA_HOME` to a scratch folder (the `music-reshelf-demo` preview config does),
+  never the user's real app menu; a launch check also sets `BROWSER=/bin/true` and a scratch `--home` and `--port`.
+- `updates.py` asks PyPI for the latest release once a day (`<home>/update-check.json`) in a thread `create_server`
+  starts when `Config.check_updates` is set; only the command sets it (off in demo mode and with
+  `--no-update-check`), so tests never reach the network. Tests pass their own `UpdateCheck` to `create_app`. To
+  see the notice in the demo app, call `showUpdate({version: "99.0", command: "pipx upgrade music-reshelf"})` in
+  the page after opening the ⋯ menu: opening it refetches `/api/status`, which hides an injected notice.
+- `launcher.py` handles a start from the PyApp installer: `PYAPP` holds the launcher's path (built with
+  `PYAPP_PASS_LOCATION=1`; "1" or empty means no launcher). Under it the log always goes to the file, the helper
+  is copied to `<home>/helper`, the first start adds the app-menu entry (`<home>/launcher-setup.json`), a start
+  from another launcher file or install folder rewrites it only while it exists, the menu entry runs the
+  launcher and `upgrade_command` is `"<launcher>" self update`. Tests set `PYAPP` to a scratch file.
 - Confirm questions are the app's own dialog (`askConfirm` in `app.js`, over any open dialog); in the browser pane
   answer them by clicking `#confirm-bg [data-answer=yes]` or `[data-answer=no]`.
+
+## Release
+
+- The version lives only in `music_reshelf/__init__.py` (`__version__`; `pyproject.toml` reads it). The PyPI name
+  is `music-reshelf`.
+- A published GitHub Release `v<version>` runs `.github/workflows/release.yml`: tag check against `__version__`,
+  `test.yml` (pytest on Linux, macOS, Windows with Python 3.10 and 3.14, then `tools/smoke_start.py` against the
+  installed wheel), build, upload to PyPI by trusted publishing, helper zip and installers attached to the
+  release. PyPI's trusted publisher entry names owner `edvigsmirnov`, repository `music-reshelf`, workflow
+  `release.yml` and environment `pypi`; renaming the workflow file or the environment breaks publishing until that
+  entry changes. The first upload needs that entry created as a pending publisher on pypi.org by the user.
+- Installers: `tools/build_launcher.py` builds a PyApp launcher with the wheel embedded (PyApp source pinned by
+  version and SHA-256); the release workflow and local checks both use it, `cargo` takes about a minute here. The
+  Linux one is built on `ubuntu-22.04`, since the launcher needs the build machine's glibc version. Run a local
+  build with scratch `XDG_DATA_HOME` and `XDG_CACHE_HOME` (PyApp installs Python and the app under them),
+  `BROWSER=/bin/true`, scratch `--home` and `--port`; `tools/smoke_start.py --launcher --command <file>` checks
+  it in demo mode.
+- Local packaging check: `uv build --out-dir <scratch>`, `uvx twine check --strict <scratch>/*`, then
+  `UV_TOOL_DIR=<scratch> UV_TOOL_BIN_DIR=<scratch>/bin uv tool install <wheel>` and
+  `PATH=<scratch>/bin:$PATH python3 -I tools/smoke_start.py --version <version>`. `uvx --from actionlint-py
+  --with shellcheck-py actionlint .github/workflows/*.yml` lints the workflows.
 
 ## Tests
 

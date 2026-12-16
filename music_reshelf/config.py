@@ -43,6 +43,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 8765
     demo: bool = False
+    check_updates: bool = False  # daily PyPI version check; the command turns it on, tests leave it off
 
     # API pacing / batching. Conservative defaults: YouTube Music has no published
     # limits for its internal API, so we stay polite and predictable.
@@ -62,6 +63,10 @@ class Config:
     @property
     def db_file(self) -> Path:
         return self.home / ("demo.db" if self.demo else "cache.db")
+
+    @property
+    def update_file(self) -> Path:
+        return self.home / "update-check.json"
 
     @property
     def backup_dir(self) -> Path:

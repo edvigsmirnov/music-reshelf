@@ -74,6 +74,21 @@ input[type=checkbox] { accent-color: var(--sel-line); cursor: pointer; }
 .top-sep { width: 1px; height: 22px; background: #44444b; margin: 0 8px; }
 .btn.toggle[aria-pressed=true] { background: var(--bg3); border-color: var(--line); }
 .account { color: var(--muted); font-size: 12px; margin-left: 10px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-menu-wrap { position: relative; margin-left: 6px; }
+.app-menu {
+  position: absolute; top: 36px; right: 0; z-index: 30; min-width: 220px; padding: 6px 0;
+  background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 30px #0008;
+}
+.app-menu-version { padding: 4px 14px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.app-menu-update { padding: 4px 14px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; line-height: 1.5; }
+.update-command-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.update-command-row code { white-space: nowrap; }
+#btn-menu.has-update { position: relative; }
+#btn-menu.has-update::after {
+  content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+}
+.app-menu-item { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 14px; font: inherit; cursor: pointer; }
+.app-menu-item:hover, .app-menu-item:focus-visible { background: var(--bg3); }
 
 /* ---------- layout */
 .layout { --sidebar-w: 270px; --panel-w: 380px; display: grid; grid-template-columns: var(--sidebar-w) 1fr var(--panel-w); height: calc(100vh - 52px); }

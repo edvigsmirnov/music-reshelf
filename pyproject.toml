@@ -1,14 +1,32 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "music-reshelf"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Music ReShelf: a local web UI for bulk-editing, sorting and de-duplicating your YouTube Music playlists"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Edvig Smirnov" }]
+keywords = ["youtube-music", "playlist", "playlist-editor", "ytmusicapi", "music"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Sound/Audio",
+]
 dependencies = [
     "ytmusicapi>=1.10",
     "fastapi>=0.110",
@@ -21,14 +39,23 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
 
+[project.urls]
+Homepage = "https://github.com/edvigsmirnov/music-reshelf"
+Repository = "https://github.com/edvigsmirnov/music-reshelf"
+Issues = "https://github.com/edvigsmirnov/music-reshelf/issues"
+Releases = "https://github.com/edvigsmirnov/music-reshelf/releases"
+
 [project.scripts]
 music-reshelf = "music_reshelf.__main__:main"
 
 [tool.setuptools]
 packages = ["music_reshelf"]
 
+[tool.setuptools.dynamic]
+version = { attr = "music_reshelf.__version__" }
+
 [tool.setuptools.package-data]
-music_reshelf = ["static/*", "static/icons/*", "helper/*", "helper/icons/*"]
+music_reshelf = ["py.typed", "static/*", "static/icons/*", "helper/*", "helper/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
