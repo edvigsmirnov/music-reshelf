@@ -192,15 +192,27 @@ class Library:
             if attempt:
                 job.note(f"Pass {attempt + 1}: order drifted, {len(moves)} more move(s)")
             job.progress(total=job.total + len(moves), message=f"Reordering ({len(moves)} moves)")
-            for item, succ in moves:
-                self.backend.move_before(pid, item, succ)
-                job.step()
-            pl = None
+            batch = self.backend.move_batch
+            for start in range(0, len(moves), batch):
+                chunk = moves[start:start + batch]
+                self.backend.move(pid, chunk)
+                job.progress(done=job.done + len(chunk))
+            pl = self._read_back(pid, want)
         pl = self._fresh(pid)
         if _ids(pl) != reconcile_target(_ids(pl), desired(pl)):
             raise OpError("Order could not be verified after several passes - check the playlist; "
                           "a snapshot from before the change is available.")
         return pl
+
+    def _read_back(self, pid: str, want: list[str]) -> Playlist:
+        """Fresh read of `pid` after an edit. Reads can show the old order for a few seconds, so it reads again
+        until the order is `want` or the backend's read lag has passed; then it returns the last read."""
+        deadline = time.monotonic() + self.backend.read_lag_seconds
+        while True:
+            pl = self._fresh(pid)
+            if _ids(pl) == want or time.monotonic() >= deadline:
+                return pl
+            time.sleep(1.0)
 
     def _add_at(self, job: Job, pid: str, video_ids: list[str], pos: Position | None,
                 allow_dupes: bool, reason: str) -> tuple[list[str], list[str], Playlist]:

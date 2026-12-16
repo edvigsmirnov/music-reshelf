@@ -459,7 +459,7 @@ async function confirmReorder(how) {
   const n = S.current.tracks.length;
   return askConfirm({
     title: `Reorder “${S.current.title}” (${n} tracks) ${how}?`,
-    text: `The new order is saved to YouTube Music. Each moved track is one request (~0.4 s), so a full re-sort of ${n} tracks can take up to ~${Math.max(1, Math.round(n * 0.4 / 60))} min. Already-ordered stretches are left alone. A snapshot is saved first.`,
+    text: `The new order is saved to YouTube Music, up to 25 moved tracks per request, so a full re-sort of ${n} tracks takes about ${Math.max(1, Math.ceil(n / 25))} request(s) plus a few seconds to check the result. Already-ordered stretches are left alone. A snapshot is saved first.`,
     ok: "Reorder",
   });
 }

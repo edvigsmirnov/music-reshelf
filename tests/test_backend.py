@@ -143,22 +143,33 @@ def test_auth_errors_are_not_retried(backend, monkeypatch):
         n["i"] += 1
         raise YTMusicServerError("Server returned HTTP 401: Unauthorized.")
 
-    monkeypatch.setattr(backend.yt, "edit_playlist", denied)
+    monkeypatch.setattr(backend.yt, "_send_request", denied)
     with pytest.raises(AuthError):
-        backend.move_before("PL1", "S1", "S2")
+        backend.move("PL1", [("S1", "S2")])
     assert n["i"] == 1
 
 
-def test_move_passes_successor(backend, monkeypatch):
-    seen = {}
+def test_move_sends_every_move_in_order_in_one_request(backend, monkeypatch):
+    requests = []
 
-    def edit(pid, moveItem=None):
-        seen["m"] = moveItem
-        return "STATUS_SUCCEEDED"
+    def send(endpoint, body):
+        requests.append((endpoint, body))
+        return {"status": "STATUS_SUCCEEDED"}
 
-    monkeypatch.setattr(backend.yt, "edit_playlist", edit)
-    backend.move_before("PL1", "S5", "S2")
-    assert seen["m"] == ("S5", "S2")
+    monkeypatch.setattr(backend.yt, "_send_request", send)
+    backend.move("VLPL1", [("S5", None), ("S7", "S5"), ("S2", "S7")])
+
+    assert requests == [("browse/edit_playlist", {"playlistId": "PL1", "actions": [
+        {"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "S5"},
+        {"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "S7", "movedSetVideoIdSuccessor": "S5"},
+        {"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "S2", "movedSetVideoIdSuccessor": "S7"},
+    ]})]
+
+
+def test_move_rejected_by_youtube_raises(backend, monkeypatch):
+    monkeypatch.setattr(backend.yt, "_send_request", lambda endpoint, body: {"status": "STATUS_FAILED"})
+    with pytest.raises(BackendError, match="Move rejected"):
+        backend.move("PL1", [("S1", None)])
 
 
 def test_library_list_dedup_and_counts(backend, monkeypatch):

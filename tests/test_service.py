@@ -201,23 +201,76 @@ def test_reorder_recovers_from_concurrent_change(env):
     """Someone adds a song on the phone while a sort is running."""
     lib, fake = env
     pid = owned_ids(fake)[1]
-    orig_move = fake.move_before
+    orig_move = fake.move
     state = {"n": 0}
     present = set(vids(fake, pid))
     intruder = next(v for v in fake.catalog if v not in present)
 
-    def move_and_interfere(p, a, b):
-        orig_move(p, a, b)
+    def move_and_interfere(p, moves):
+        orig_move(p, moves)
         state["n"] += 1
-        if state["n"] == 3:
+        if state["n"] == 1:
             fake.playlists[p]["entries"].insert(0, (intruder, "S-phone"))
 
-    fake.move_before = move_and_interfere
+    fake.move = move_and_interfere
     run(lib, lib.sort_playlist(pid, "title"))
     pl = fake.get_playlist(pid)
     titles = [t.title.casefold() for t in pl.tracks if t.setVideoId != "S-phone"]
     assert titles == sorted(titles)
     assert "S-phone" in sets(fake, pid)
+
+
+def test_reposition_one_track_to_end_is_one_request_with_one_move(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    sent = []
+    orig_move = fake.move
+    fake.move = lambda p, moves: (sent.append(list(moves)), orig_move(p, moves))
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+    assert sent == [[(s[0], None)]]
+    assert sets(fake, pid) == s[1:] + s[:1]
+
+
+def test_reorder_sends_moves_in_batches_of_move_batch(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    assert len(s) >= 12, "fixture playlist too short"
+    fake.move_batch = 5
+    sent = []
+    orig_move = fake.move
+    fake.move = lambda p, moves: (sent.append(len(moves)), orig_move(p, moves))
+    run(lib, lib.reposition(pid, s[:12], {"type": "end"}))
+    assert sent == [5, 5, 2]
+    assert sets(fake, pid) == s[12:] + s[:12]
+
+
+def test_reorder_rereads_stale_order_instead_of_moving_again(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    monkeypatch.setattr("ytmo.service.time.sleep", lambda seconds: None)
+    fake.read_lag_seconds = 30
+    stale = {"reads_left": 0, "playlist": None}
+    orig_move, orig_get = fake.move, fake.get_playlist
+
+    def move_then_read_stale(p, moves):
+        stale["playlist"] = orig_get(p)
+        stale["reads_left"] = 2
+        orig_move(p, moves)
+
+    def get_playlist(p):
+        if p == pid and stale["reads_left"]:
+            stale["reads_left"] -= 1
+            return stale["playlist"]
+        return orig_get(p)
+
+    fake.move, fake.get_playlist = move_then_read_stale, get_playlist
+    fake.calls.clear()
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+    assert fake.calls.count("move") == 1
+    assert sets(fake, pid) == s[1:] + s[:1]
 
 
 def test_cancel_mid_job_leaves_consistent_playlist(env):

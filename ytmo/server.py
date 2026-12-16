@@ -49,7 +49,8 @@ class State:
             else:
                 backend = YTMBackend(cfg.auth_file, write_interval=cfg.write_interval_s,
                                      read_interval=cfg.read_interval_s, retries=cfg.retries,
-                                     add_batch=cfg.add_batch, remove_batch=cfg.remove_batch)
+                                     add_batch=cfg.add_batch, remove_batch=cfg.remove_batch,
+                                     move_batch=cfg.move_batch, read_lag_seconds=cfg.read_lag_s)
             self.account = backend.whoami()
             self.lib = Library(backend, self.store, self.jobs, cfg)
             self.auth_error = ""

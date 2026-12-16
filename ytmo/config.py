@@ -25,6 +25,8 @@ class Config:
     read_interval_s: float = 0.05    # minimum gap between read requests
     add_batch: int = 50              # videos per add request
     remove_batch: int = 50           # items per remove request
+    move_batch: int = 25             # moves per reorder request
+    read_lag_s: float = 8.0          # how long reads may still show the order from before an edit
     retries: int = 4                 # attempts for transient failures
     snapshots_per_playlist: int = 40 # older snapshots are pruned
 

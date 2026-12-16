@@ -40,6 +40,8 @@ class FakeBackend:
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.latency = latency
+        self.move_batch = 25
+        self.read_lag_seconds = 0.0  # reads here always show the latest order
         self.calls: list[str] = []
         self.catalog: dict[str, Track] = {}
         self.albums: dict[str, Album] = {}
@@ -207,20 +209,25 @@ class FakeBackend:
             drop = {s for _, s in items}
             pl["entries"] = [e for e in pl["entries"] if e[1] not in drop]
 
-    def move_before(self, playlist_id: str, set_video_id: str, successor_set_video_id: str) -> None:
+    def move(self, playlist_id: str, moves: list[tuple[str, str | None]]) -> None:
+        """Applies the moves in order as one request; an unknown id rejects the whole request."""
         with self._lock:
             self._tick("move")
             pl = self._owned(playlist_id)
-            ents = pl["entries"]
-            idx = next((i for i, e in enumerate(ents) if e[1] == set_video_id), None)
-            if idx is None:
-                raise BackendError(f"400 unknown setVideoId {set_video_id}")
-            item = ents.pop(idx)
-            j = next((i for i, e in enumerate(ents) if e[1] == successor_set_video_id), None)
-            if j is None:
-                ents.insert(idx, item)
-                raise BackendError(f"400 unknown successor {successor_set_video_id}")
-            ents.insert(j, item)
+            ents = list(pl["entries"])
+            for set_video_id, successor in moves:
+                idx = next((i for i, e in enumerate(ents) if e[1] == set_video_id), None)
+                if idx is None:
+                    raise BackendError(f"400 unknown setVideoId {set_video_id}")
+                item = ents.pop(idx)
+                if successor is None:
+                    ents.append(item)
+                    continue
+                j = next((i for i, e in enumerate(ents) if e[1] == successor), None)
+                if j is None:
+                    raise BackendError(f"400 unknown successor {successor}")
+                ents.insert(j, item)
+            pl["entries"] = ents
 
     def search(self, query: str, kind: str) -> list[dict[str, Any]]:
         with self._lock:

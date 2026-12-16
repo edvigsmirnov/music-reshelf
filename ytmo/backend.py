@@ -131,7 +131,10 @@ class Backend(Protocol):
     def create_playlist(self, title: str, description: str = "", privacy: str = "PRIVATE") -> str: ...
     def add(self, playlist_id: str, video_ids: list[str], allow_duplicates: bool = False) -> list[tuple[str, str]]: ...
     def remove(self, playlist_id: str, items: list[tuple[str, str]]) -> None: ...
-    def move_before(self, playlist_id: str, set_video_id: str, successor_set_video_id: str) -> None: ...
+    # Applies the moves in order in one request; a move with no successor goes to the end.
+    def move(self, playlist_id: str, moves: list[tuple[str, str | None]]) -> None: ...
+    move_batch: int          # most moves to send in one `move` call
+    read_lag_seconds: float  # how long a read can still show the order from before an edit
     def search(self, query: str, kind: str) -> list[dict[str, Any]]: ...
     def get_album(self, browse_id: str) -> Album: ...
     def get_artist(self, channel_id: str) -> Artist: ...
@@ -210,7 +213,8 @@ class _Pacer:
 
 class YTMBackend:
     def __init__(self, auth_file: Path, *, write_interval: float = 0.35, read_interval: float = 0.05,
-                 retries: int = 4, add_batch: int = 50, remove_batch: int = 50) -> None:
+                 retries: int = 4, add_batch: int = 50, remove_batch: int = 50, move_batch: int = 25,
+                 read_lag_seconds: float = 8.0) -> None:
         from ytmusicapi import YTMusic  # imported lazily so demo mode works without auth
 
         if not auth_file.exists():
@@ -228,6 +232,8 @@ class YTMBackend:
         self.write_interval = write_interval
         self.read_interval = read_interval
         self.retries = retries
+        self.move_batch = move_batch
+        self.read_lag_seconds = read_lag_seconds
         self.add_batch = add_batch
         self.remove_batch = remove_batch
 
@@ -416,9 +422,17 @@ class YTMBackend:
             if not self._ok(resp):
                 raise BackendError(f"YouTube Music rejected removing {len(chunk)} item(s): {str(resp)[:300]}")
 
-    def move_before(self, playlist_id: str, set_video_id: str, successor_set_video_id: str) -> None:
-        resp = self._call(self.yt.edit_playlist, playlist_id,
-                          moveItem=(set_video_id, successor_set_video_id), write=True)
+    def move(self, playlist_id: str, moves: list[tuple[str, str | None]]) -> None:
+        # One request for all moves: ytmusicapi's edit_playlist takes a single moveItem, but the endpoint
+        # applies a list of move actions in order (checked with tools/move_experiment.py).
+        actions = []
+        for set_video_id, successor in moves:
+            action = {"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": set_video_id}
+            if successor is not None:
+                action["movedSetVideoIdSuccessor"] = successor
+            actions.append(action)
+        body = {"playlistId": playlist_id.removeprefix("VL"), "actions": actions}
+        resp = self._call(self.yt._send_request, "browse/edit_playlist", body, write=True)
         if not self._ok(resp):
             raise BackendError(f"Move rejected: {str(resp)[:300]}")
 

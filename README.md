@@ -48,13 +48,13 @@ YouTube Music has no official API for this. ytmusicapi uses the same internal en
 
 1. **Fresh read**: the playlist is re-read from YouTube Music before each edit. The local cache is only used for browsing, so edits made on your phone are never overwritten. An opened playlist shows the cached copy first, then reloads from YouTube Music in the background; it also reloads when you switch back to the ytmo tab.
 2. **Snapshot**: the playlist is saved locally (last 40 per playlist) before anything changes.
-3. **Paced, small steps**: writes are spaced 0.35 s apart, adds and removes go in batches of 50, and temporary failures are retried with backoff. Credential errors are never retried.
+3. **Paced, small steps**: writes are spaced 0.35 s apart, adds and removes go in batches of 50, moves in batches of 25, and temporary failures are retried with backoff. Credential errors are never retried.
 4. **Verify**: the playlist is read back after the change. If the order drifted (for example, something was added from the phone mid-sort), it plans again and fixes it, up to 3 passes.
 
 Other details:
 - **Moves are copy, then remove.** Tracks are removed from the source only once they are confirmed in the target. If adding fails, the source is untouched.
 - **Duplicates are skipped by default.** YouTube Music rejects a whole batch if one song is already in the playlist, so ytmo filters those out first and reports "N already there". Tick *allow duplicates* to override.
-- **Minimal reordering.** YouTube only supports "move track X before track Y", one per request. ytmo keeps the longest run of tracks already in the right order and moves only the rest. Sorting an almost-sorted playlist takes a handful of requests; fully re-sorting 1,000 random tracks takes about 950 (around 6 minutes). Jobs show progress and an ETA, and can be cancelled between steps without losing tracks.
+- **Minimal reordering.** YouTube only supports "move track X before track Y" (or to the end), sent up to 25 per request. ytmo keeps the longest run of tracks already in the right order and moves only the rest: moving one track to the bottom is one move; fully re-sorting 1,000 random tracks takes about 950 moves in about 40 requests. After each pass ytmo reads the playlist back, waiting up to 8 s for YouTube to show the new order. Jobs show progress and an ETA, and can be cancelled between requests without losing tracks.
 - **Read-only playlists**: Liked Music and other people's playlists can be copied from but are never edited. Liked Music changes only through like and unlike.
 - **Edits run one at a time** on a single worker, so two operations can't interleave.
 

@@ -16,8 +16,10 @@ def test_plan_moves_random_permutations(n):
         rng.shuffle(cur)
         moves = plan_moves(cur, tgt)
         assert apply_moves(cur, moves) == tgt
-        # every move has a real successor, never "move to end"
-        assert all(succ in tgt for _, succ in moves)
+        # only a first move may go to the end, and only for the item that ends last
+        ends_last = tgt[-1] if tgt else None
+        assert [m for m in moves if m[1] is None] in ([], [(ends_last, None)])
+        assert all(succ in tgt for _, succ in moves[1:])
         assert len(moves) <= max(0, n - 1)
 
 
@@ -28,13 +30,20 @@ def test_plan_moves_is_minimal_for_single_displacement():
     assert plan_moves(cur, cur) == []
 
 
-def test_plan_moves_moving_first_to_last_uses_successor_trick():
-    cur = list("abcde")
-    tgt = list("bcdea")
-    moves = plan_moves(cur, tgt)
-    assert apply_moves(cur, moves) == tgt
-    # 'a' must end last; we keep 'a' fixed and move the others before it
-    assert all(succ != "" for _, succ in moves)
+def test_plan_moves_one_item_to_the_bottom_is_one_move_to_the_end():
+    cur = [f"s{i}" for i in range(93)]
+    tgt = cur[1:] + cur[:1]
+    assert plan_moves(cur, tgt) == [("s0", None)]
+
+
+def test_plan_moves_block_to_the_end_moves_its_last_item_to_the_end_then_the_rest_before_it():
+    cur = list("abcdefg")
+    tgt = list("adefgbc")
+    assert plan_moves(cur, tgt) == [("c", None), ("b", "c")]
+
+
+def test_apply_moves_without_successor_appends():
+    assert apply_moves(list("abc"), [("a", None), ("b", "a")]) == list("cba")
 
 
 def test_plan_moves_rejects_mismatch():

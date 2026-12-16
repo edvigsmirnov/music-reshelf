@@ -35,17 +35,19 @@ def _lis_indices(seq: Sequence[int]) -> list[int]:
     return out[::-1]
 
 
-def plan_moves(current: Sequence[str], target: Sequence[str]) -> list[tuple[str, str]]:
+Move = tuple[str, str | None]  # (item, successor); no successor moves the item to the end
+
+
+def plan_moves(current: Sequence[str], target: Sequence[str]) -> list[Move]:
     """Plan "move X before Y" operations that turn `current` into `target`.
 
-    Both sequences must contain the same unique ids. Returns a minimal-ish list of
-    (item, successor) pairs, to be applied in order.
+    Both sequences must contain the same unique ids. Returns a minimal list of
+    (item, successor) pairs, to be applied in order; only the first move may have no
+    successor, and then it moves the item that ends last to the end.
 
-    Method: keep a longest subsequence that is already in target order, constrained
-    to include the item that must end up last (so every move has a successor and we
-    never depend on a "move to end" operation). Then, walking the target from right
-    to left, place every other item directly before its target successor - which is
-    always already in its final relative position at that point.
+    Method: keep a longest subsequence that is already in target order. Then, walking
+    the target from right to left, place every other item directly before its target
+    successor - which is always already in its final relative position at that point.
     """
     if len(current) != len(target) or set(current) != set(target) or len(set(target)) != len(target):
         raise ValueError("current and target must be permutations of the same unique ids")
@@ -53,11 +55,10 @@ def plan_moves(current: Sequence[str], target: Sequence[str]) -> list[tuple[str,
     if n <= 1 or list(current) == list(target):
         return []
     rank = {s: i for i, s in enumerate(target)}
-    seq = [rank[s] for s in current]
-    last_pos = seq.index(n - 1)
-    keep_idx = _lis_indices(seq[:last_pos]) + [last_pos]
-    keep = {current[i] for i in keep_idx}
-    moves: list[tuple[str, str]] = []
+    keep = {current[i] for i in _lis_indices([rank[s] for s in current])}
+    moves: list[Move] = []
+    if target[-1] not in keep:
+        moves.append((target[-1], None))
     for i in range(n - 2, -1, -1):
         item = target[i]
         if item not in keep:
@@ -65,12 +66,15 @@ def plan_moves(current: Sequence[str], target: Sequence[str]) -> list[tuple[str,
     return moves
 
 
-def apply_moves(order: list[str], moves: Iterable[tuple[str, str]]) -> list[str]:
+def apply_moves(order: list[str], moves: Iterable[Move]) -> list[str]:
     """Simulate moves (used by tests and as a sanity check before executing)."""
     out = list(order)
     for item, succ in moves:
         out.remove(item)
-        out.insert(out.index(succ), item)
+        if succ is None:
+            out.append(item)
+        else:
+            out.insert(out.index(succ), item)
     return out
 
 

@@ -29,7 +29,12 @@ step. Features, edit safety rules and file layout are in [README.md](README.md).
 ## Code facts and pitfalls
 
 - Every edit goes through `Library` in `service.py`: fresh read, snapshot, paced writes, read back and verify. New
-  operations follow the same pattern and run as jobs on the single worker in `jobs.py`.- `store.py` creates tables with `CREATE TABLE IF NOT EXISTS`, which never changes an existing table. A column added
+  operations follow the same pattern and run as jobs on the single worker in `jobs.py`.
+- YouTube reads after an edit can show an older order for several seconds and are not monotonic (a later read can
+  be older than an earlier one); `_read_back` in `service.py` polls for the expected order. Moves go 25 per
+  `browse/edit_playlist` request; a move with no successor goes to the end. `tools/move_experiment.py` checks
+  these on a throwaway private playlist of the real account (only with the user's OK; `--dry-run` is offline).
+- `store.py` creates tables with `CREATE TABLE IF NOT EXISTS`, which never changes an existing table. A column added
   to an existing table also goes into `ADDED_COLUMNS`, which adds it to older `cache.db` files on start; rows saved
   before have it as NULL.
 - Browsing reads come from the SQLite cache. `openPlaylist` in `app.js` shows the cached copy, then refetches with
