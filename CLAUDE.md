@@ -68,6 +68,11 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 - Tests run against `FakeBackend(seed=3)`. Its catalog and library come from one seeded `random.Random`: adding or
   removing an `rng` call in `fake.py` changes every fixture playlist and can break unrelated tests.
 - The front end has no tests; verify it in the demo app.
+- README screenshots (`docs/images/playlist.png`, `discography.png`) come from `tools/readme_screenshots.mjs`
+  (usage in its header) against the demo app, in the Chromium snap with a profile under `~/snap/chromium/common/`.
+  The browser pane saves screenshots only scaled down. Keep the PNGs lossless: 256-colour quantizing greys out
+  the green ✓ marks. README images use absolute raw.githubusercontent.com URLs, so they show on GitHub and PyPI
+  only after a push.
 
 ## Code facts and pitfalls
 
