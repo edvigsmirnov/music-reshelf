@@ -78,7 +78,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   installers:
-    name: installer (${{ matrix.target }})
+    name: installers (${{ matrix.os }})
     needs: build
     runs-on: ${{ matrix.os }}
     permissions:
@@ -90,19 +90,16 @@ jobs:
           # The oldest available Ubuntu: the launcher needs at least the glibc of the build machine's symbols.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            smoke: true
+          # Both macOS installers in one job, since macOS runners are scarce: the arm64 runner builds and starts its
+          # own launcher, then cross-builds the Intel one, which it cannot start.
           - os: macos-latest
             target: aarch64-apple-darwin
-            smoke: true
-          # Cross-built on the arm64 runner, so it is not started here.
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            smoke: false
+            cross-target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            smoke: true
     env:
       TARGET: ${{ matrix.target }}
+      CROSS_TARGET: ${{ matrix.cross-target }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v6
@@ -122,7 +119,6 @@ jobs:
         shell: bash
         run: python tools/build_launcher.py --wheel dist/*.whl --target "$TARGET" --out installers
       - name: Start, check and quit the launcher
-        if: matrix.smoke
         shell: bash
         # The macOS zip is unpacked first, which also checks that its entry keeps the executable bit.
         run: |
@@ -132,6 +128,13 @@ jobs:
             launcher=$(echo unpacked/music-reshelf-*)
           fi
           python tools/smoke_start.py --launcher --command "$launcher" --version "${TAG#v}"
+      # After the smoke step, which expects exactly one launcher in installers/.
+      - name: Cross-build the launcher for the second target
+        if: matrix.cross-target
+        shell: bash
+        run: |
+          rustup target add "$CROSS_TARGET"
+          python tools/build_launcher.py --wheel dist/*.whl --target "$CROSS_TARGET" --out installers
       - name: Upload to the release
         shell: bash
         env:
