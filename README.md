@@ -37,13 +37,27 @@ Try it without your account first: `music-reshelf --demo` (a fake in-memory libr
 
 ## Sign in (once)
 
-Music ReShelf uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browser" authentication. The first start shows these instructions:
+Music ReShelf uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browser" authentication: it reuses the YouTube Music session of a browser you are signed in to. The first start shows the sign-in screen:
+
+1. Choose the browser you use for YouTube Music (and its profile, if it has several).
+2. Click **Open YouTube Music** and sign in there if you are not signed in yet.
+3. Click **I'm signed in — connect**. Music ReShelf reads that browser's YouTube cookies (with [yt-dlp](https://github.com/yt-dlp/yt-dlp)'s cookie reader) and shows the account it connected to. Signed in to several Google accounts in that browser? Click **Use another account** until the right one shows.
+
+Supported browsers: Firefox, Chrome, Edge, Brave, Chromium, Vivaldi, Opera, and Safari on macOS. Only the cookies sent to music.youtube.com are kept. Per system:
+
+- **Windows**: Chrome and Edge encrypt their cookies so that no other program can read them. Use Firefox, or paste headers (below).
+- **macOS**: for Chrome-based browsers, macOS asks for access to "<Browser> Safe Storage" in the Keychain. Allow it.
+- **Linux**: Chrome-based browsers keep the cookie key in GNOME Keyring or KWallet, which must be unlocked (usually it is unlocked when you log in).
+
+**Other ways to sign in: paste request headers.** On the sign-in screen, open *Other ways to sign in*:
 
 1. Open music.youtube.com while signed in, open DevTools (F12) and go to **Network**. Filter by `browse`.
 2. Click something in YT Music so a **POST** to `/youtubei/v1/browse` appears.
 3. Right-click it → Copy → **Copy as cURL** (cmd or bash; "Copy all as cURL" works too), or copy the raw request headers. Paste into Music ReShelf.
 
-The headers must include `cookie:` and `authorization: SAPISIDHASH …`. The credentials stay valid until you sign out of that browser session. To switch accounts, delete `~/.music-reshelf/browser.json`.
+The headers must include `cookie:` and `authorization: SAPISIDHASH …`.
+
+Either way, the credentials stay valid until you sign out of that browser session. To sign in again or with another account, delete `~/.music-reshelf/browser.json` and restart.
 
 ## How edits work (the "robust" part)
 
@@ -75,13 +89,15 @@ music-reshelf --port 8765 --home ~/.music-reshelf --no-browser --write-interval 
 ## Troubleshooting
 
 - **"Unexpected response layout … ytmusicapi may need an update"**: YouTube changed something internally. Run `pip install -U ytmusicapi` (or `pipx upgrade music-reshelf` after bumping the pin).
-- **Sign-in screen appears again**: the cookie expired (you signed out in that browser). Paste fresh headers.
+- **Sign-in screen appears again**: the cookie expired (you signed out in that browser). Sign in again from the browser, or paste fresh headers.
+- **"… cookies could not be decrypted" or "Could not read … cookies"**: the message names the way forward for your system (see *Sign in*). Another browser or pasting headers always works.
 - **A change looks wrong**: open *History* in that playlist's toolbar and undo the change. An undo is itself snapshotted, so it can be undone too.
 
 ## Layout
 
 ```
 music_reshelf/backend.py    ytmusicapi wrapper: normalising, pacing, retries, error mapping
+music_reshelf/signin.py     sign-in from an installed browser's cookie store (via yt-dlp)
 music_reshelf/fake.py       in-memory YouTube Music for --demo and tests
 music_reshelf/planning.py   pure logic: reorder planner, title normalisation, sort keys
 music_reshelf/service.py    every operation (fresh read → snapshot → edit → verify)

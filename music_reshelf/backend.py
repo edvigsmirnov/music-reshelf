@@ -284,10 +284,14 @@ class YTMBackend:
         try:
             info = self._call(self.yt.get_account_info)
             return info.get("accountName") or info.get("channelHandle") or "signed in"
+        except AuthError:
+            raise
         except BackendError:
-            # some accounts / brand accounts fail here; fall back to a cheap authed call
-            self._call(self.yt.get_library_playlists, limit=1)
-            return "signed in"
+            # Some accounts and brand accounts fail here. A signed-in library always holds Liked Music, while
+            # credentials YouTube treats as signed out get an empty library instead of an error.
+            if self._call(self.yt.get_library_playlists, limit=1):
+                return "signed in"
+            raise AuthError("YouTube Music sees no signed-in account in these credentials - sign in again") from None
 
     def list_playlists(self) -> list[PlaylistInfo]:
         raw = self._call(self.yt.get_library_playlists, limit=None)

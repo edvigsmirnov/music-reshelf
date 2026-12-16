@@ -55,7 +55,8 @@ async function api(method, url, body) {
   try { data = await r.json(); } catch { data = {}; }
   if (!r.ok) {
     const msg = (data && (data.error || (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)))) || r.statusText;
-    if (r.status === 401) showAuth(msg);
+    // the sign-in calls show their own errors and may keep a working sign-in after a failed switch
+    if (r.status === 401 && !url.startsWith("/api/auth")) showAuth(msg);
     throw new Error(msg);
   }
   return data;
@@ -98,8 +99,91 @@ async function boot() {
 
 function showAuth(err) {
   $("#auth").hidden = false;
-  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once by pasting your browser's request headers. Nothing leaves your computer except requests to YouTube Music.";
+  $("#auth-done").hidden = true;
+  $("#auth-browser-flow").hidden = false;
+  $("#auth-other").hidden = false;
+  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except requests to YouTube Music.";
+  loadBrowsers().catch((e) => authMessage(e.message || String(e)));
 }
+
+// The sign-in in progress: browser and profile chosen, account index tried last, account name it gave.
+const signin = { browsers: [], browser: "", profile: null, authuser: 0, account: "" };
+
+// The browser this page runs in, as a browser id of /api/auth/browsers.
+function currentBrowserId() {
+  const ua = navigator.userAgent;
+  if (/Firefox\//.test(ua)) return "firefox";
+  if (/Edg\//.test(ua)) return "edge";
+  if (/OPR\//.test(ua)) return "opera";
+  if (/Vivaldi\//.test(ua)) return "vivaldi";
+  if (/Chrome\//.test(ua)) return "chrome";
+  if (/Safari\//.test(ua)) return "safari";
+  return "";
+}
+
+function authMessage(text) {
+  $("#auth-msg").textContent = text || "";
+  $("#auth-msg").hidden = !text;
+}
+
+async function loadBrowsers() {
+  signin.browsers = await api("GET", "/api/auth/browsers");
+  const sel = $("#auth-browser");
+  sel.replaceChildren(...signin.browsers.map((b) => new Option(b.label, b.id)));
+  if (!signin.browsers.length) {
+    $("#auth-browser-flow").hidden = true;
+    $("#auth-other").open = true;
+    $("#auth-error").textContent = "No supported browser found on this computer. Sign in by pasting request headers below.";
+    return;
+  }
+  const current = currentBrowserId();
+  if (signin.browsers.some((b) => b.id === current)) sel.value = current;
+  showBrowserChoice();
+}
+
+function showBrowserChoice() {
+  const b = signin.browsers.find((x) => x.id === $("#auth-browser").value);
+  const profiles = b ? b.profiles : [];
+  const psel = $("#auth-profile");
+  psel.replaceChildren(new Option("Most recently used profile", ""), ...profiles.map((p) => new Option(p.name, p.id)));
+  psel.hidden = profiles.length < 2;
+  $("#auth-note").textContent = b ? b.note : "";
+  $("#auth-note").hidden = !(b && b.note);
+  authMessage("");
+}
+$("#auth-browser").onchange = showBrowserChoice;
+
+async function connectBrowser(authuser) {
+  const btn = authuser ? $("#auth-next-account") : $("#auth-connect");
+  btn.disabled = true;
+  authMessage("");
+  try {
+    const st = await api("POST", "/api/auth/browser", { browser: signin.browser, profile: signin.profile, authuser });
+    const sameAsBefore = authuser > 0 && st.account === signin.account;
+    signin.authuser = authuser;
+    signin.account = st.account;
+    $("#auth-account").textContent = st.account || "your account";
+    $("#auth-browser-flow").hidden = true;
+    $("#auth-other").hidden = true;
+    $("#auth-done").hidden = false;
+    if (sameAsBefore) toast("Same account again: this browser may have no other account signed in");
+  } catch (e) {
+    const msg = e.message || String(e);
+    if (authuser) toast(msg, true); else authMessage(msg);
+  } finally { btn.disabled = false; }
+}
+
+$("#auth-connect").onclick = () => {
+  const profiles = $("#auth-profile");
+  signin.browser = $("#auth-browser").value;
+  signin.profile = profiles.hidden ? null : profiles.value || null;
+  connectBrowser(0);
+};
+$("#auth-next-account").onclick = () => connectBrowser(signin.authuser + 1);
+$("#auth-continue").onclick = guard(async () => {
+  toast("Connected to YouTube Music");
+  await boot();
+});
 
 $("#auth-save").onclick = guard(async () => {
   const raw = $("#auth-headers").value.trim();
@@ -110,6 +194,9 @@ $("#auth-save").onclick = guard(async () => {
     $("#auth-headers").value = "";
     toast("Connected to YouTube Music");
     await boot();
+  } catch (e) {
+    $("#auth-error").textContent = e.message || String(e);
+    throw e;
   } finally { $("#auth-save").disabled = false; }
 });
 

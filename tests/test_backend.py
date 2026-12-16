@@ -50,6 +50,28 @@ def test_missing_auth_file(tmp_path):
         YTMBackend(tmp_path / "nope.json")
 
 
+def signed_out_account_info():
+    # the account menu YouTube sends to signed-out credentials has no account header
+    raise KeyError("Unable to find 'header' using path ['actions', 0, 'openPopupAction']")
+
+
+def test_whoami_without_account_info_is_signed_in_when_library_has_playlists(backend, monkeypatch):
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
+    monkeypatch.setattr(backend.yt, "get_account_info", signed_out_account_info)
+    monkeypatch.setattr(backend.yt, "get_library_playlists", lambda limit=25: [{"playlistId": "LM"}])
+
+    assert backend.whoami() == "signed in"
+
+
+def test_whoami_with_signed_out_credentials_is_auth_error(backend, monkeypatch):
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
+    monkeypatch.setattr(backend.yt, "get_account_info", signed_out_account_info)
+    monkeypatch.setattr(backend.yt, "get_library_playlists", lambda limit=25: [])
+
+    with pytest.raises(AuthError, match="no signed-in account"):
+        backend.whoami()
+
+
 def test_track_normalisation():
     t = track_from_ytm({
         "videoId": "v1", "title": "Teardrop", "artists": [{"name": "Massive Attack", "id": "UC1"}],

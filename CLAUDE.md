@@ -55,5 +55,14 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 - All responses are sent with `Cache-Control: no-store`, so the browser never serves stale static files.
 - Liked Music (`LM`) and `SE` are read-only (`READONLY_IDS` in `backend.py`); owned playlists whose entries lack
   `setVideoId` are treated as read-only too.
+- Browser sign-in (`signin.py`) needs only the music.youtube.com Cookie header and `x-goog-authuser`; ytmusicapi
+  recomputes `SAPISIDHASH` per request. Cookies come from `yt_dlp.cookies` (its private `_firefox_browser_dirs` and
+  `_get_chromium_based_browser_settings` give browser folders); tests fake `signin._read_store` and
+  `signin._browser_dirs`, and must never let `YTMusic` reach the network (`whoami` falls back to
+  `get_library_playlists` when `get_account_info` fails; an empty library means signed out). On Linux yt-dlp gets
+  the Chrome cookie key through `secretstorage`; without it, it decrypts with an empty key and yields empty or stray
+  values without an error, which `signin._is_cookie_value` drops. Never run a browser cookie read against the user's own
+  browser without their OK, and only into a scratch `--home`. `.claude/launch.json` also defines
+  `music-reshelf-signin`: real mode, port 8767, scratch data directory, for the sign-in screen.
 - The ytmusicapi version in the pipx venv is what the real backend uses; a "Unexpected response layout" error means
   YouTube changed something and ytmusicapi needs an update.

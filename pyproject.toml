@@ -13,6 +13,9 @@ dependencies = [
     "ytmusicapi>=1.10",
     "fastapi>=0.110",
     "uvicorn>=0.27",
+    "yt-dlp>=2025.1",
+    # yt-dlp reads the Chrome and Chromium cookie key from GNOME Keyring through it; without it, decryption fails
+    "secretstorage>=3.3; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

@@ -12,13 +12,13 @@ from __future__ import annotations
 import logging
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, signin
 from .backend import AuthError, BackendError, YTMBackend, setup_browser_auth
 from .config import Config
 from .jobs import JobManager
@@ -119,15 +119,37 @@ def create_app(cfg: Config) -> FastAPI:
         return {"authed": st.lib is not None, "account": st.account, "error": st.auth_error,
                 "demo": cfg.demo, "version": __version__, "home": str(cfg.home)}
 
-    @app.post("/api/auth")
-    def auth(headers_raw: str = Body(..., embed=True)) -> dict[str, Any]:
+    def replace_credentials(write: Callable[[], None]) -> dict[str, Any]:
+        """Run `write` (which rewrites browser.json) and connect with the result. When that fails, the previous
+        credentials are put back and reconnected, so a failed account switch keeps the working sign-in."""
         if cfg.demo:
             raise OpError("Demo mode - no sign-in needed")
-        setup_browser_auth(cfg.auth_file, headers_raw)
-        st.connect()
-        if st.lib is None:
-            raise AuthError(st.auth_error or "Sign-in failed")
+        previous = cfg.auth_file.read_bytes() if cfg.auth_file.exists() else None
+        try:
+            write()
+            st.connect()
+            if st.lib is None:
+                raise AuthError(st.auth_error or "Sign-in failed")
+        except AuthError as e:
+            if previous is not None:
+                cfg.auth_file.write_bytes(previous)
+                st.connect()
+            raise AuthError(str(e)) from e
         return status()
+
+    @app.post("/api/auth")
+    def auth(headers_raw: str = Body(..., embed=True)) -> dict[str, Any]:
+        return replace_credentials(lambda: setup_browser_auth(cfg.auth_file, headers_raw))
+
+    @app.get("/api/auth/browsers")
+    def auth_browsers() -> list[dict[str, Any]]:
+        return signin.list_browsers()
+
+    @app.post("/api/auth/browser")
+    def auth_browser(browser: str = Body(...), profile: str | None = Body(None),
+                     authuser: int = Body(0)) -> dict[str, Any]:
+        return replace_credentials(
+            lambda: signin.sign_in_from_browser(cfg.auth_file, browser, profile, authuser))
 
     # ---------------------------------------------------------------- reads
 

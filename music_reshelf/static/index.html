@@ -155,6 +155,36 @@
   <div class="auth-card">
     <h1><img class="logo" src="/static/icons/music-reshelf-glyph.svg" alt=""> Connect YouTube Music</h1>
     <p class="muted" id="auth-error"></p>
+    <div id="auth-browser-flow">
+      <ol class="auth-steps">
+        <li>
+          <span>Choose the browser where you use YouTube Music:</span>
+          <div class="auth-row">
+            <select id="auth-browser" aria-label="Browser"></select>
+            <select id="auth-profile" aria-label="Browser profile" hidden></select>
+          </div>
+          <p class="auth-note small" id="auth-note" hidden></p>
+        </li>
+        <li>
+          <a class="btn" id="auth-open" href="https://music.youtube.com" target="_blank" rel="noopener">Open YouTube Music</a>
+          <span class="muted small">and sign in there if needed (it opens in this browser)</span>
+        </li>
+        <li>
+          <button class="btn primary" id="auth-connect">I'm signed in — connect</button>
+        </li>
+      </ol>
+      <p class="auth-msg" id="auth-msg" hidden></p>
+    </div>
+    <div class="auth-done" id="auth-done" hidden>
+      <p>Connected as <b id="auth-account"></b>.</p>
+      <p class="muted small">Signed in to several Google accounts in that browser? Switch until the right one shows.</p>
+      <div class="auth-row">
+        <button class="btn primary" id="auth-continue">Continue</button>
+        <button class="btn" id="auth-next-account">Use another account</button>
+      </div>
+    </div>
+    <details class="auth-other" id="auth-other">
+    <summary>Other ways to sign in: paste request headers</summary>
     <ol>
       <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener">music.youtube.com</a> in your browser, signed in to your account.</li>
       <li>Open DevTools (<kbd>F12</kbd>) → <b>Network</b> tab, type <code>browse</code> in the filter box.</li>
@@ -164,9 +194,10 @@
     </ol>
     <textarea id="auth-headers" placeholder="curl 'https://music.youtube.com/youtubei/v1/browse?…' -H 'authorization: SAPISIDHASH …' -b '…'&#10;&#10;— or raw request headers —" spellcheck="false"></textarea>
     <div class="auth-foot">
-      <span class="muted small">Stored only on this computer in <code id="auth-home"></code>/browser.json. It stays valid until you sign out of that browser session.</span>
       <button class="btn primary" id="auth-save">Connect</button>
     </div>
+    </details>
+    <p class="muted small">Only your YouTube sign-in is read from the browser, and it is stored only on this computer in <code id="auth-home"></code>/browser.json. It stays valid until you sign out of that browser session.</p>
   </div>
 </div>
 

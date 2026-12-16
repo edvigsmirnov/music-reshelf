@@ -144,3 +144,102 @@ def test_undo_endpoint_reverses_remove_and_history_names_the_undo(client):
 
 def test_undo_endpoint_answers_404_for_unknown_operation(client):
     assert api(client, "POST", "/api/history/987654/undo").status_code == 404
+
+
+# ---------------------------------------------------------------- sign-in from a browser
+
+SIGNED_IN_COOKIES = [("SID", "sid1"), ("__Secure-3PAPISID", "papisid1")]
+
+
+@pytest.fixture()
+def signed_out(tmp_path, monkeypatch):
+    """A real (non-demo) app with no credentials. YouTube is faked: the account name follows the account index,
+    and accounts listed in `unauthorized` answer 401."""
+    import http.cookiejar
+
+    from ytmusicapi import YTMusic
+    from ytmusicapi.exceptions import YTMusicServerError
+
+    from music_reshelf import signin
+
+    unauthorized: set[str] = set()
+
+    def account_info(yt):
+        index = yt._auth_headers["x-goog-authuser"]
+        if index in unauthorized:
+            raise YTMusicServerError("Server returned HTTP 401: Unauthorized.")
+        return {"accountName": f"Account {index}"}
+
+    def library_playlists(yt, limit=25):  # whoami's fallback when account info fails
+        account_info(yt)
+        return []
+
+    def no_network(*_, **__):
+        raise AssertionError("test tried to reach YouTube")
+
+    def read_store(browser, profile, logger):
+        return [http.cookiejar.Cookie(0, name, value, None, False, ".youtube.com", True, True, "/", True, True,
+                                      4_000_000_000, False, None, None, {}) for name, value in SIGNED_IN_COOKIES]
+
+    monkeypatch.setattr("ytmusicapi.ytmusic.get_visitor_id", lambda *_: {"X-Goog-Visitor-Id": "test"})
+    monkeypatch.setattr(YTMusic, "_send_request", no_network)
+    monkeypatch.setattr(YTMusic, "get_account_info", account_info)
+    monkeypatch.setattr(YTMusic, "get_library_playlists", library_playlists)
+    monkeypatch.setattr(signin, "_read_store", read_store)
+    app = create_app(Config(home=tmp_path))
+    c = TestClient(app)
+    c.token = app.state.reshelf.token
+    c.unauthorized = unauthorized
+    return c
+
+
+def test_sign_in_from_browser_connects_and_reports_account(signed_out):
+    assert api(signed_out, "GET", "/api/status").json()["authed"] is False
+
+    r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox", "profile": None, "authuser": 0})
+
+    assert r.status_code == 200
+    assert (r.json()["authed"], r.json()["account"]) == (True, "Account 0")
+    assert api(signed_out, "GET", "/api/status").json()["account"] == "Account 0"
+
+
+def test_switching_to_another_account_index_reports_that_account(signed_out):
+    api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox"})
+
+    r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox", "authuser": 1})
+
+    assert r.json()["account"] == "Account 1"
+
+
+def test_failed_account_switch_keeps_previous_sign_in(signed_out):
+    api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox", "authuser": 0})
+    signed_out.unauthorized.add("2")
+
+    r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox", "authuser": 2})
+
+    assert r.status_code == 401
+    assert "rejected the credentials" in r.json()["error"]
+    status = api(signed_out, "GET", "/api/status").json()
+    assert (status["authed"], status["account"]) == (True, "Account 0")
+
+
+def test_browser_sign_in_error_names_cause_and_stays_signed_out(signed_out):
+    r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "netscape"})
+
+    assert r.status_code == 401
+    assert r.json()["error"] == "Unknown browser: netscape"
+    assert api(signed_out, "GET", "/api/status").json()["authed"] is False
+
+
+def test_browser_list_endpoint_returns_installed_browsers(signed_out, monkeypatch):
+    from music_reshelf import signin
+    found = [{"id": "firefox", "label": "Firefox", "profiles": [], "note": ""}]
+    monkeypatch.setattr(signin, "list_browsers", lambda: found)
+
+    assert api(signed_out, "GET", "/api/auth/browsers").json() == found
+
+
+def test_browser_sign_in_is_refused_in_demo_mode(client):
+    r = api(client, "POST", "/api/auth/browser", json={"browser": "firefox"})
+
+    assert (r.status_code, r.json()["error"]) == (400, "Demo mode - no sign-in needed")

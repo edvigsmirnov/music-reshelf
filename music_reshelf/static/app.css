@@ -328,8 +328,19 @@ body:has(.modal-bg:not([hidden])) .toasts { bottom: auto; top: 22px; }
 .auth-card h1 { margin: 0 0 6px; display: flex; gap: 10px; align-items: center; font-size: 22px; }
 .auth-card ol { padding-left: 20px; line-height: 1.7; }
 .auth-card textarea { width: 100%; height: 180px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; resize: vertical; }
-.auth-foot { display: flex; gap: 16px; align-items: center; margin-top: 12px; }
-.auth-foot .muted { flex: 1; }
+.auth-foot { display: flex; justify-content: flex-end; margin-top: 12px; }
+.auth-steps { padding-left: 20px; margin: 18px 0 8px; }
+.auth-steps > li { margin-bottom: 14px; line-height: 1.5; }
+.auth-steps > li::marker { color: var(--muted); }
+.auth-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.auth-row select { min-width: 180px; }
+a.btn { display: inline-block; text-decoration: none; }
+.auth-note { color: var(--warn); margin: 6px 0 0; }
+.auth-msg { color: var(--danger); background: var(--bg3); border-radius: 8px; padding: 10px 12px; margin: 4px 0 12px; }
+.auth-done { margin: 18px 0; }
+.auth-other { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.auth-other summary { cursor: pointer; color: var(--muted); }
+.auth-other[open] summary { margin-bottom: 4px; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #2c2c31; border-radius: 8px; border: 2px solid var(--bg); }
