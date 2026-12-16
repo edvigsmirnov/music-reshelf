@@ -213,6 +213,7 @@ def snap_chromium(monkeypatch, tmp_path):
     """A Linux home whose only browser is the Chromium snap, with one profile named "Me"."""
     monkeypatch.setattr(signin.sys, "platform", "linux")
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))   # Path.home() on Windows reads this, not HOME
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     root = tmp_path / "snap/chromium/common/chromium"
     (root / "Default").mkdir(parents=True)
