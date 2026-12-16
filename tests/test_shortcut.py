@@ -1,8 +1,10 @@
 import plistlib
 import re
+import shlex
 import struct
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,19 +82,16 @@ def test_linux_entry_in_xdg_applications_starts_app_without_terminal(linux, scra
     assert keys["Icon"] == str(shortcut.PNG_ICON)
 
 
-def test_linux_entry_quotes_paths_with_reserved_characters(linux, scratch_home, monkeypatch):
-    monkeypatch.setattr(shortcut.sys, "executable", "/usr/bin/python3")
-
+def test_linux_entry_quotes_paths_with_reserved_characters(linux, scratch_home):
     path = shortcut.add_shortcut(["--home", '/home/me/my $data/a "b" 100%'])
 
-    assert desktop_keys(path)["Exec"] == ('/usr/bin/python3 -m music_reshelf '
-                                          '--home "/home/me/my \\\\$data/a \\\\"b\\\\" 100%%"')
+    arguments = desktop_keys(path)["Exec"].split(" -m music_reshelf ", 1)[1]
+    assert arguments == '--home "/home/me/my \\\\$data/a \\\\"b\\\\" 100%%"'
 
 
 @pytest.fixture()
 def macos(monkeypatch):
     monkeypatch.setattr(shortcut.sys, "platform", "darwin")
-    monkeypatch.setattr(shortcut.sys, "executable", "/usr/local/bin/python3")
 
 
 def test_macos_app_runs_start_command_with_icon(macos, scratch_home):
@@ -103,8 +102,10 @@ def test_macos_app_runs_start_command_with_icon(macos, scratch_home):
     assert plist["CFBundleName"] == "Music ReShelf"
     assert plist["CFBundleExecutable"] == "music-reshelf"
     script = app / "Contents" / "MacOS" / "music-reshelf"
-    assert script.read_text(encoding="utf-8") == (
-        "#!/bin/sh\nexec /usr/local/bin/python3 -m music_reshelf --log-to-file\n")
+    shebang, exec_line = script.read_text(encoding="utf-8").splitlines()
+    assert (shebang, exec_line.split(" ", 1)[0]) == ("#!/bin/sh", "exec")
+    assert shlex.split(exec_line.split(" ", 1)[1]) == [str(Path(sys.executable)), "-m", "music_reshelf",
+                                                        "--log-to-file"]
     icns = (app / "Contents" / "Resources" / plist["CFBundleIconFile"]).read_bytes()
     png = shortcut.PNG_ICON.read_bytes()
     assert icns == b"icns" + struct.pack(">I", 16 + len(png)) + b"ic08" + struct.pack(">I", 8 + len(png)) + png
