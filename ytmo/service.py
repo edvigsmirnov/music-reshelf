@@ -18,8 +18,8 @@ from typing import Any, Callable
 from .backend import AuthError, Backend, BackendError, Playlist, Track
 from .config import Config
 from .jobs import Job, JobManager
-from .planning import (apply_moves, insert_block, plan_moves, reconcile_target, song_key,
-                       sorted_ids, year_sorted_ids)
+from .planning import (apply_moves, insert_block, plan_moves, reconcile_target, release_year, song_key,
+                       sorted_ids, year_sort_order, year_sorted_ids)
 from .store import Store
 
 Position = dict[str, Any]  # {"type": "end" | "top" | "before", "before": setVideoId}
@@ -36,6 +36,14 @@ def _ids(pl: Playlist) -> list[str]:
 def _track_dict(t: Track) -> dict[str, Any]:
     """A track as the front end gets it; `songKey` is equal for versions of the same song."""
     return {**t.to_dict(), "songKey": song_key(t.title, t.artists)}
+
+
+def _ranks(order: list[int]) -> list[int]:
+    """Position of each index in `order`, by index."""
+    rank = [0] * len(order)
+    for pos, i in enumerate(order):
+        rank[i] = pos
+    return rank
 
 
 def _fmt_pos(pos: Position | None) -> str:
@@ -64,9 +72,19 @@ class Library:
         pl = None if refresh else self.store.cached_playlist(pid)
         if pl is None:
             pl = self._fresh(pid)
+        album_ids = list(dict.fromkeys(t.albumId for t in pl.tracks if t.albumId))
+        albums = self.store.cached_albums(album_ids)
+        plain = [t.to_dict() for t in pl.tracks]
+        rank = _ranks(year_sort_order(plain, albums))
+        rank_desc = _ranks(year_sort_order(plain, albums, descending=True))
+        tracks = []
+        for i, t in enumerate(pl.tracks):
+            album = albums.get(t.albumId)
+            tracks.append({**_track_dict(t), "year": release_year(album["year"]) if album else None,
+                           "yearRank": rank[i], "yearRankDesc": rank_desc[i]})
         return {"id": pl.id, "title": pl.title, "owned": pl.owned,
-                "fetched_at": self.store.fetched_at(pid),
-                "tracks": [_track_dict(t) for t in pl.tracks]}
+                "fetched_at": self.store.fetched_at(pid), "tracks": tracks,
+                "uncachedAlbums": [a for a in album_ids if a not in albums]}
 
     def _fresh(self, pid: str) -> Playlist:
         pl = self.backend.get_playlist(pid)
@@ -78,6 +96,17 @@ class Library:
         if not pl.owned:
             raise OpError(f"“{pl.title}” is not editable (not your playlist, or Liked Music).")
         return pl
+
+    def _snapshot(self, job: Job, pl: Playlist, reason: str) -> None:
+        """Snapshots `pl` before a change; the job's first snapshot of each playlist is what undoes it."""
+        sid = self.store.snapshot(pl, reason)
+        if pl.id not in {s["playlist"] for s in job.snapshots}:
+            job.snapshots.append({"playlist": pl.id, "snapshot": sid})
+
+    def _log(self, job: Job, kind: str, summary: str, detail: dict[str, Any] | None = None) -> None:
+        """Logs the job's finished operation with the snapshots that undo it."""
+        detail = {**(detail or {}), **({"snapshots": list(job.snapshots)} if job.snapshots else {})}
+        job.op_id = self.store.log(kind, summary, "done", detail)
 
     def search(self, query: str, kind: str) -> list[dict[str, Any]]:
         results = self.backend.search(query, kind)
@@ -103,22 +132,35 @@ class Library:
         artist, fetched_at = cached
         return {**artist.to_dict(), "fetched_at": fetched_at}
 
-    def find_in_cache(self, query: str, limit: int = 300) -> list[dict[str, Any]]:
-        """Which (cached) playlists contain a song matching the query."""
+    def find_in_cache(self, query: str, limit: int = 100) -> dict[str, Any]:
+        """Songs in the cached playlists whose title, artists or album contain the query (2 characters or more).
+
+        Returns {"songs": [...], "unloaded": number of listed playlists not cached yet, so not searched}. Versions
+        of one song (same `songKey`) are one song with `songKey`, `title`, `artists`, `album` of its first match
+        and `places`: [{"playlist", "playlistTitle", "pos", "setVideoId", "videoId"}], one per playlist entry. At
+        most `limit` songs, in playlist list order."""
         q = query.casefold().strip()
         if len(q) < 2:
-            return []
-        out = []
+            return {"songs": [], "unloaded": 0}
+        songs: dict[str, dict[str, Any]] = {}
+        unloaded = 0
         for p in self.store.playlist_list():
             pl = self.store.cached_playlist(p["id"])
             if not pl:
+                unloaded += 1
                 continue
             for i, t in enumerate(pl.tracks):
-                if q in t.title.casefold() or q in t.artists.casefold() or q in t.album.casefold():
-                    out.append({"playlist": p["id"], "playlistTitle": p["title"], "pos": i, **t.to_dict()})
-                    if len(out) >= limit:
-                        return out
-        return out
+                if q not in t.title.casefold() and q not in t.artists.casefold() and q not in t.album.casefold():
+                    continue
+                key = song_key(t.title, t.artists)
+                if key not in songs:
+                    if len(songs) >= limit:
+                        continue
+                    songs[key] = {"songKey": key, "title": t.title, "artists": t.artists, "album": t.album,
+                                  "places": []}
+                songs[key]["places"].append({"playlist": p["id"], "playlistTitle": p["title"], "pos": i,
+                                             "setVideoId": t.setVideoId, "videoId": t.videoId})
+        return {"songs": list(songs.values()), "unloaded": unloaded}
 
     def create_playlist(self, title: str, description: str = "", privacy: str = "PRIVATE") -> str:
         title = title.strip()
@@ -177,7 +219,7 @@ class Library:
         if not to_add:
             return [], skipped, pl
 
-        self.store.snapshot(pl, reason)
+        self._snapshot(job, pl, reason)
         before_ids = set(_ids(pl))
         n_chunks = -(-len(to_add) // self.cfg.add_batch)
         job.progress(total=job.total + n_chunks, message=f"Adding {len(to_add)} to “{pl.title}”")
@@ -220,7 +262,7 @@ class Library:
             msg = f"Added {len(added)} to “{pl.title}” {_fmt_pos(pos)}" + (
                 f", {len(skipped)} already there" if skipped else "")
             job.progress(message=msg)
-            self.store.log("add", msg, "done", {"target": target, "videoIds": video_ids})
+            self._log(job, "add", msg, {"target": target, "videoIds": video_ids})
             return {"added": len(added), "skipped": len(skipped)}
 
         return self.jobs.submit("add", f"Add {label or f'{len(video_ids)} track(s)'}", run)
@@ -236,7 +278,7 @@ class Library:
             msg = f"Copied {len(added)} from “{src.title}” to “{pl.title}”" + (
                 f" ({len(skipped)} already there)" if skipped else "")
             job.progress(message=msg)
-            self.store.log("copy", msg, "done", {"source": source, "target": target})
+            self._log(job, "copy", msg, {"source": source, "target": target})
             return {"added": len(added), "skipped": len(skipped)}
 
         return self.jobs.submit("copy", f"Copy {len(set_ids)} track(s)", run)
@@ -263,7 +305,7 @@ class Library:
             not_moved = len(items) - len(to_remove)
             if to_remove:
                 src = self._fresh_owned(source)
-                self.store.snapshot(src, f"before moving {len(to_remove)} out")
+                self._snapshot(job, src, f"before moving {len(to_remove)} out")
                 job.progress(total=job.total + 1, message=f"Removing {len(to_remove)} from “{src.title}”")
                 self.backend.remove(source, to_remove)
                 job.step()
@@ -274,7 +316,7 @@ class Library:
             msg = f"Moved {len(to_remove)} from “{src.title}” to “{tgt.title}”" + (
                 f"; {not_moved} could not be added and stayed in the source" if not_moved else "")
             job.progress(message=msg)
-            self.store.log("move", msg, "done", {"source": source, "target": target})
+            self._log(job, "move", msg, {"source": source, "target": target})
             return {"moved": len(to_remove), "skipped": len(skipped), "failed": not_moved}
 
         return self.jobs.submit("move", f"Move {len(set_ids)} track(s)", run)
@@ -282,7 +324,7 @@ class Library:
     def reposition(self, pid: str, set_ids: list[str], pos: Position | None) -> Job:
         def run(job: Job) -> dict[str, Any]:
             pl = self._fresh_owned(pid)
-            self.store.snapshot(pl, f"before repositioning {len(set_ids)}")
+            self._snapshot(job, pl, f"before repositioning {len(set_ids)}")
             ptype = (pos or {}).get("type", "end")
             anchor = (pos or {}).get("before") if ptype == "before" else None
             block = [s for s in _ids(pl) if s in set(set_ids)]  # keep their relative order
@@ -293,7 +335,7 @@ class Library:
             self._reorder(job, pid, lambda p: insert_block(_ids(p), block, anchor, top=ptype == "top"), pl=pl)
             job.touched.add(pid)
             job.progress(message=f"Moved {len(block)} within “{pl.title}”")
-            self.store.log("reposition", job.message, "done", {"playlist": pid})
+            self._log(job, "reposition", job.message, {"playlist": pid})
             return {"moved": len(block)}
 
         return self.jobs.submit("reposition", f"Reorder {len(set_ids)} track(s)", run)
@@ -302,32 +344,86 @@ class Library:
         def run(job: Job) -> dict[str, Any]:
             job.progress(total=len(items))
             removed = 0
+            changed_titles: list[str] = []
             for pid, sids in items.items():
                 pl = self._fresh_owned(pid)
                 want = set(sids)
                 pairs = [(t.videoId, t.setVideoId) for t in pl.tracks if t.setVideoId in want]
                 if pairs:
-                    self.store.snapshot(pl, f"before removing {len(pairs)}")
+                    self._snapshot(job, pl, f"before removing {len(pairs)}")
                     self.backend.remove(pid, pairs)
                     after = self._fresh(pid)
                     left = want & set(_ids(after))
                     if left:
                         raise OpError(f"{len(left)} track(s) still in “{pl.title}” after removal")
                     removed += len(pairs)
+                    changed_titles.append(f"“{pl.title}”")
                     job.note(f"Removed {len(pairs)} from “{pl.title}”")
                 job.touched.add(pid)
                 job.step()
-            job.progress(message=f"Removed {removed} track(s)")
-            self.store.log("remove", f"Removed {removed} track(s) {label}".strip(), "done", {"items": items})
+            msg = f"Removed {removed} from {', '.join(changed_titles)}" if changed_titles else "Removed nothing"
+            job.progress(message=msg)
+            self._log(job, "remove", msg, {"items": items})
             return {"removed": removed}
 
         n = sum(len(v) for v in items.values())
         return self.jobs.submit("remove", label or f"Remove {n} track(s)", run)
 
+    def rate_tracks(self, video_ids: list[str], rating: str) -> Job:
+        """Likes (rating LIKE) or unlikes (INDIFFERENT) videos. Videos already at that state are skipped;
+        the result is verified against Liked Music, which lists only music, so a liked non-music video
+        shows up as a warning rather than a failure."""
+        if rating not in ("LIKE", "INDIFFERENT"):
+            raise OpError("Rating must be LIKE or INDIFFERENT")
+        ids = list(dict.fromkeys(video_ids))
+        if not ids:
+            raise OpError("Nothing selected")
+        verb = "Like" if rating == "LIKE" else "Unlike"
+
+        def run(job: Job) -> dict[str, Any]:
+            rated: list[str] = []
+            try:
+                skipped = self._rate(job, ids, rating, rated)
+            finally:
+                if rated:  # also after a cancel or failure, so what was rated can be undone
+                    self._log(job, "rate", f"{verb}d {len(rated)} track(s)", {"videoIds": rated, "rating": rating})
+            job.progress(message=f"{verb}d {len(rated)} track(s)" + (f", {skipped} already were" if skipped else ""))
+            return {"rated": len(rated), "skipped": skipped}
+
+        return self.jobs.submit("rate", f"{verb} {len(ids)} track(s)", run)
+
+    def _rate(self, job: Job, ids: list[str], rating: str, rated: list[str]) -> int:
+        """Rates the videos of `ids` not at `rating` yet, appending each one rated to `rated` as it goes,
+        and checks Liked Music afterwards. Returns how many were skipped."""
+        want_liked = rating == "LIKE"
+        doing = "Liking" if want_liked else "Unliking"
+        liked = {t.videoId for t in self._fresh("LM").tracks}
+        todo = [v for v in ids if (v in liked) != want_liked]
+        skipped = len(ids) - len(todo)
+        if skipped:
+            job.note(f"{skipped} already {'liked' if want_liked else 'not liked'} - skipped")
+        job.progress(total=job.total + len(todo), message=f"{doing} {len(todo)} track(s)")
+        first = len(rated)
+        try:
+            for v in todo:
+                job.check()
+                self.backend.rate(v, rating)
+                rated.append(v)
+                job.step()
+        finally:
+            self.store.set_like_status(rated[first:], rating)
+            job.touched.add("LM")
+        liked_after = {t.videoId for t in self._fresh("LM").tracks}
+        off = [v for v in rated[first:] if (v in liked_after) != want_liked]
+        if off:
+            job.note(f"WARNING: {len(off)} track(s) do not show {'in' if want_liked else 'gone from'} "
+                     "Liked Music yet (it lists only music, and can lag a little)")
+        return skipped
+
     def sort_playlist(self, pid: str, key: str, descending: bool = False) -> Job:
         def run(job: Job) -> dict[str, Any]:
             pl = self._fresh_owned(pid)
-            self.store.snapshot(pl, f"before sort by {key}")
+            self._snapshot(job, pl, f"before sort by {key}")
             if key == "shuffle":
                 order = _ids(pl)
                 random.shuffle(order)
@@ -343,7 +439,7 @@ class Library:
             self._reorder(job, pid, desired, pl=pl)
             job.touched.add(pid)
             job.progress(message=f"Sorted “{pl.title}” by {key}{' (desc)' if descending else ''}")
-            self.store.log("sort", job.message, "done", {"playlist": pid})
+            self._log(job, "sort", job.message, {"playlist": pid})
             return {}
 
         return self.jobs.submit("sort", f"Sort by {key}", run)
@@ -374,65 +470,101 @@ class Library:
         return albums
 
     def restore_snapshot(self, snap_id: int) -> Job:
-        pid, snap = self.store.get_snapshot(snap_id)
+        self.store.get_snapshot(snap_id)  # KeyError before a job starts when it is not kept
 
         def run(job: Job) -> dict[str, Any]:
-            pl = self._fresh_owned(pid)
-            self.store.snapshot(pl, f"before restoring snapshot #{snap_id}")
-            # 1. match snapshot entries to current ones: by setVideoId, then by videoId
-            cur_by_set = {t.setVideoId: t for t in pl.tracks}
-            used: set[str] = set()
-            mapping: list[str | None] = []
-            for t in snap:
-                if t.setVideoId in cur_by_set and t.setVideoId not in used:
-                    used.add(t.setVideoId)
-                    mapping.append(t.setVideoId)
-                else:
-                    mapping.append(None)
-            spare: dict[str, list[str]] = defaultdict(list)
-            for t in pl.tracks:
-                if t.setVideoId not in used:
-                    spare[t.videoId].append(t.setVideoId)
-            for i, t in enumerate(snap):
-                if mapping[i] is None and spare.get(t.videoId):
-                    s = spare[t.videoId].pop(0)
-                    used.add(s)
-                    mapping[i] = s
-            extras = [(t.videoId, t.setVideoId) for t in pl.tracks if t.setVideoId not in used]
-            readd = [i for i, m in enumerate(mapping) if m is None and snap[i].available]
-            lost = [snap[i] for i, m in enumerate(mapping) if m is None and not snap[i].available]
-            if lost:
-                job.note(f"{len(lost)} unavailable track(s) from the snapshot can't be re-added")
-            job.progress(total=2)
-            # 2. remove entries that were not in the snapshot
-            if extras:
-                job.progress(message=f"Removing {len(extras)} added since the snapshot")
-                self.backend.remove(pid, extras)
-            job.step()
-            # 3. re-add entries that disappeared
-            if readd:
-                vids = [snap[i].videoId for i in readd]
-                job.progress(message=f"Re-adding {len(vids)}")
-                need_dupes = len(set(vids)) != len(vids) or bool(
-                    set(vids) & {t.videoId for t in pl.tracks if t.setVideoId in used})
-                new: list[tuple[str, str]] = []
-                for i in range(0, len(vids), self.cfg.add_batch):
-                    new += self.backend.add(pid, vids[i:i + self.cfg.add_batch], allow_duplicates=need_dupes)
-                if len(new) != len(vids):
-                    raise OpError("Re-adding returned an unexpected result; reorder skipped. "
-                                  "Contents are restored, order may differ.")
-                for i, (_, s) in zip(readd, new):
-                    mapping[i] = s
-            job.step()
-            # 4. restore order
-            order = [m for m in mapping if m]
-            self._reorder(job, pid, lambda p: order)
-            job.touched.add(pid)
-            job.progress(message=f"Restored “{pl.title}” to snapshot #{snap_id}")
-            self.store.log("restore", job.message, "done", {"snapshot": snap_id})
-            return {"removed": len(extras), "readded": len(readd), "lost": len(lost)}
+            title, result = self._restore(job, snap_id)
+            job.progress(message=f"Restored “{title}” to snapshot #{snap_id}")
+            self._log(job, "restore", job.message, {"snapshot": snap_id})
+            return result
 
         return self.jobs.submit("restore", f"Restore snapshot #{snap_id}", run)
+
+    def undo_op(self, op_id: int) -> Job:
+        """Reverses a logged operation as one job: restores the snapshots it took, or applies the inverse
+        rating. The undo is logged too, so it can be undone in turn."""
+        op = self.store.op(op_id)
+        if op["undoneBy"] is not None:
+            raise OpError("This change was already undone")
+        undo = op["undo"]
+        if undo is None:
+            raise OpError("This change cannot be undone: it took no snapshot, or its snapshot is no longer kept")
+
+        def run(job: Job) -> dict[str, Any]:
+            if undo["type"] == "restore":
+                for s in undo["snapshots"]:
+                    self._restore(job, s["snapshot"])
+                self._log(job, "undo", f"Undid: {op['summary']}", {"undoes": op_id})
+                result = {"restored": len(undo["snapshots"])}
+            else:
+                rated: list[str] = []
+                try:
+                    self._rate(job, undo["videoIds"], undo["rating"], rated)
+                finally:
+                    if rated:
+                        self._log(job, "undo", f"Undid: {op['summary']}",
+                                  {"undoes": op_id, "videoIds": rated, "rating": undo["rating"]})
+                result = {"rated": len(rated)}
+            job.progress(message=f"Undid: {op['summary']}")
+            return result
+
+        return self.jobs.submit("undo", f"Undo: {op['summary']}", run)
+
+    def _restore(self, job: Job, snap_id: int) -> tuple[str, dict[str, Any]]:
+        """Puts a playlist back to a snapshot; returns its title and what changed."""
+        pid, snap = self.store.get_snapshot(snap_id)
+        pl = self._fresh_owned(pid)
+        self._snapshot(job, pl, f"before restoring snapshot #{snap_id}")
+        # 1. match snapshot entries to current ones: by setVideoId, then by videoId
+        cur_by_set = {t.setVideoId: t for t in pl.tracks}
+        used: set[str] = set()
+        mapping: list[str | None] = []
+        for t in snap:
+            if t.setVideoId in cur_by_set and t.setVideoId not in used:
+                used.add(t.setVideoId)
+                mapping.append(t.setVideoId)
+            else:
+                mapping.append(None)
+        spare: dict[str, list[str]] = defaultdict(list)
+        for t in pl.tracks:
+            if t.setVideoId not in used:
+                spare[t.videoId].append(t.setVideoId)
+        for i, t in enumerate(snap):
+            if mapping[i] is None and spare.get(t.videoId):
+                s = spare[t.videoId].pop(0)
+                used.add(s)
+                mapping[i] = s
+        extras = [(t.videoId, t.setVideoId) for t in pl.tracks if t.setVideoId not in used]
+        readd = [i for i, m in enumerate(mapping) if m is None and snap[i].available]
+        lost = [snap[i] for i, m in enumerate(mapping) if m is None and not snap[i].available]
+        if lost:
+            job.note(f"{len(lost)} unavailable track(s) from the snapshot can't be re-added")
+        job.progress(total=job.total + 2)
+        # 2. remove entries that were not in the snapshot
+        if extras:
+            job.progress(message=f"Removing {len(extras)} added since the snapshot")
+            self.backend.remove(pid, extras)
+        job.step()
+        # 3. re-add entries that disappeared
+        if readd:
+            vids = [snap[i].videoId for i in readd]
+            job.progress(message=f"Re-adding {len(vids)}")
+            need_dupes = len(set(vids)) != len(vids) or bool(
+                set(vids) & {t.videoId for t in pl.tracks if t.setVideoId in used})
+            new: list[tuple[str, str]] = []
+            for i in range(0, len(vids), self.cfg.add_batch):
+                new += self.backend.add(pid, vids[i:i + self.cfg.add_batch], allow_duplicates=need_dupes)
+            if len(new) != len(vids):
+                raise OpError("Re-adding returned an unexpected result; reorder skipped. "
+                              "Contents are restored, order may differ.")
+            for i, (_, s) in zip(readd, new):
+                mapping[i] = s
+        job.step()
+        # 4. restore order
+        order = [m for m in mapping if m]
+        self._reorder(job, pid, lambda p: order)
+        job.touched.add(pid)
+        return pl.title, {"removed": len(extras), "readded": len(readd), "lost": len(lost)}
 
     # ======================================================= duplicates
 

@@ -183,12 +183,17 @@ _RELEASE_TYPE_RANK = {"ep": 1, "single": 2}  # every other type ranks with album
 
 
 def year_sorted_ids(tracks: Sequence[dict], albums: Mapping[str, dict], descending: bool = False) -> list[str]:
+    """`year_sort_order` as setVideoIds."""
+    return [tracks[i]["setVideoId"] for i in year_sort_order(tracks, albums, descending)]
+
+
+def year_sort_order(tracks: Sequence[dict], albums: Mapping[str, dict], descending: bool = False) -> list[int]:
     """Discography order: by release year; within a year albums, then EPs, then singles; then album
     title, then the album's own track order.
 
     `albums` maps albumId to {"year": str, "releaseType": str, "videoIds": [videoId in album order]}.
     Descending flips only the year, so each year keeps albums first and every album its track order.
-    Entries whose album or year is unknown go last, in their current order. Returns setVideoIds."""
+    Entries whose album or year is unknown go last, in their current order. Returns indices into `tracks`."""
     track_pos = {aid: {v: i for i, v in enumerate(a["videoIds"])} for aid, a in albums.items()}
 
     def key(item: tuple[int, dict]) -> tuple:
@@ -201,4 +206,4 @@ def year_sorted_ids(tracks: Sequence[dict], albums: Mapping[str, dict], descendi
         pos = track_pos[t["albumId"]].get(t["videoId"], len(track_pos[t["albumId"]]))
         return (0, -year if descending else year, type_rank, _natural(t["album"]), t["albumId"], pos, i)
 
-    return [t["setVideoId"] for _, t in sorted(enumerate(tracks), key=key)]
+    return [i for i, _ in sorted(enumerate(tracks), key=key)]

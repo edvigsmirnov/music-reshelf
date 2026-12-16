@@ -159,7 +159,7 @@ def create_app(cfg: Config) -> FastAPI:
         return lib().artist(channel_id, refresh)
 
     @app.get("/api/find")
-    def find(q: str) -> list[dict[str, Any]]:
+    def find(q: str) -> dict[str, Any]:
         return lib().find_in_cache(q)
 
     # ---------------------------------------------------------------- edits (jobs)
@@ -188,6 +188,10 @@ def create_app(cfg: Config) -> FastAPI:
         if not items:
             raise OpError("Nothing selected")
         return _job(lib().remove_entries(items, label))
+
+    @app.post("/api/ops/rate")
+    def op_rate(videoIds: list[str] = Body(...), rating: str = Body(...)) -> dict:
+        return _job(lib().rate_tracks(videoIds, rating))
 
     @app.post("/api/ops/sort")
     def op_sort(playlist: str = Body(...), key: str = Body(...), descending: bool = Body(False)) -> dict:
@@ -244,5 +248,12 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/history")
     def history() -> list[dict[str, Any]]:
         return st.store.history()
+
+    @app.post("/api/history/{op_id}/undo")
+    def undo(op_id: int) -> dict:
+        try:
+            return _job(lib().undo_op(op_id))
+        except KeyError:
+            raise HTTPException(404, "operation not found") from None
 
     return app

@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
@@ -7,7 +8,7 @@ from ytmo.config import Config
 from ytmo.fake import FakeBackend
 from ytmo.jobs import JobManager
 from ytmo.planning import song_key
-from ytmo.service import Library
+from ytmo.service import Library, OpError
 from ytmo.store import Store
 
 
@@ -147,6 +148,19 @@ def test_remove_specific_duplicate_entry(env):
     run(lib, lib.remove_entries({pid: entries[1:]}))
     assert Counter(vids(fake, pid))[dup_vid] == 1
     assert entries[0] in sets(fake, pid)
+
+
+def test_remove_from_two_playlists_names_both_in_message_and_history(env):
+    lib, fake = env
+    first, second = owned_ids(fake)[:2]
+    items = {first: sets(fake, first)[:2], second: sets(fake, second)[:1]}
+    titles = (fake.playlists[first]["title"], fake.playlists[second]["title"])
+
+    j = run(lib, lib.remove_entries(items, label="Remove 3"))
+
+    expected = f"Removed 3 from “{titles[0]}”, “{titles[1]}”"
+    assert j.message == expected
+    assert lib.store.op(j.op_id)["summary"] == expected
 
 
 def test_readonly_playlists_are_refused(env):
@@ -299,6 +313,124 @@ def test_sort_by_year_looks_albums_up_once(env):
     assert "move" not in fake.calls
 
 
+def _album_ids(fake, pid):
+    return list(dict.fromkeys(t.albumId for t in fake.get_playlist(pid).tracks if t.albumId))
+
+
+def test_playlist_before_album_lookups_lists_uncached_albums_without_years_or_reads(env):
+    lib, fake = env
+    pid = owned_ids(fake)[5]
+    album_ids = _album_ids(fake, pid)
+    assert album_ids, "fixture needs tracks with albums"
+    fake.calls.clear()
+    view = lib.playlist(pid)
+    assert "get_album" not in fake.calls
+    assert view["uncachedAlbums"] == album_ids
+    assert [t["year"] for t in view["tracks"]] == [None] * len(view["tracks"])
+    assert [t["yearRank"] for t in view["tracks"]] == list(range(len(view["tracks"])))
+
+
+def test_playlist_after_album_lookups_shows_album_years_and_none_for_albumless_tracks(env):
+    lib, fake = env
+    pid = owned_ids(fake)[5]
+    for aid in _album_ids(fake, pid):
+        lib.album(aid)
+    view = lib.playlist(pid)
+    assert view["uncachedAlbums"] == []
+    expected = [int(fake.albums[t.albumId].year) if t.albumId else None for t in fake.get_playlist(pid).tracks]
+    assert None in expected and len(set(expected)) > 2, "fixture needs albumless tracks and several years"
+    assert [t["year"] for t in view["tracks"]] == expected
+
+
+def test_playlist_counts_album_cached_without_year_as_looked_up(env):
+    lib, fake = env
+    pid = owned_ids(fake)[5]
+    aid = _album_ids(fake, pid)[0]
+    lib.store.save_album(replace(fake.albums[aid], year=""))
+    view = lib.playlist(pid)
+    assert aid not in view["uncachedAlbums"]
+    assert [t["year"] for t in view["tracks"] if t["albumId"] == aid] == [None] * sum(
+        t.albumId == aid for t in fake.get_playlist(pid).tracks)
+
+
+@pytest.mark.parametrize("descending, rank", [(False, "yearRank"), (True, "yearRankDesc")])
+def test_year_ranks_of_playlist_match_order_of_year_sort(env, descending, rank):
+    lib, fake = env
+    pid = owned_ids(fake)[5]
+    for aid in _album_ids(fake, pid):
+        lib.album(aid)
+    preview = [t["setVideoId"] for t in sorted(lib.playlist(pid)["tracks"], key=lambda t: t[rank])]
+    assert preview != sets(fake, pid), "fixture playlist must not already be in year order"
+    run(lib, lib.sort_playlist(pid, "year", descending=descending))
+    assert sets(fake, pid) == preview
+
+
+def _liked(fake):
+    return vids(fake, "LM")
+
+
+def _split_by_liked(fake, pid):
+    liked = set(_liked(fake))
+    tracks = list(dict.fromkeys(vids(fake, pid)))
+    yes, no = [v for v in tracks if v in liked], [v for v in tracks if v not in liked]
+    assert len(yes) >= 2 and len(no) >= 3, "fixture playlist needs liked and unliked tracks"
+    return yes, no
+
+
+def test_like_puts_unliked_tracks_on_top_of_liked_music_and_marks_them_in_cached_playlists(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    _, unliked = _split_by_liked(fake, pid)
+    picks = unliked[:3]
+    lib.playlist(pid)  # cache it
+    j = run(lib, lib.rate_tracks(picks, "LIKE"))
+    assert j.result == {"rated": 3, "skipped": 0}
+    assert _liked(fake)[:3] == list(reversed(picks))
+    marks = {t["videoId"]: t["likeStatus"] for t in lib.playlist(pid)["tracks"]}
+    assert [marks[v] for v in picks] == ["LIKE"] * 3
+
+
+def test_like_skips_tracks_already_liked(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    liked, unliked = _split_by_liked(fake, pid)
+    fake.calls.clear()
+    j = run(lib, lib.rate_tracks([liked[0], unliked[0], liked[1]], "LIKE"))
+    assert j.result == {"rated": 1, "skipped": 2}
+    assert fake.calls.count("rate") == 1
+
+
+def test_unlike_from_liked_music_removes_tracks_there(env):
+    lib, fake = env
+    picks = _liked(fake)[5:7]
+    j = run(lib, lib.rate_tracks(picks, "INDIFFERENT"))
+    assert j.result == {"rated": 2, "skipped": 0}
+    assert not set(picks) & set(_liked(fake))
+    assert not set(picks) & {t["videoId"] for t in lib.playlist("LM")["tracks"]}
+
+
+def test_like_not_listed_in_liked_music_afterwards_finishes_with_warning(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    _, unliked = _split_by_liked(fake, pid)
+    monkeypatch.setattr(fake, "rate", lambda video_id, rating: None)  # accepted, but Liked Music does not list it
+    j = run(lib, lib.rate_tracks(unliked[:2], "LIKE"))
+    assert j.result == {"rated": 2, "skipped": 0}
+    assert any(line.startswith("WARNING: 2 track(s) do not show in Liked Music") for line in j.log)
+
+
+@pytest.mark.parametrize("video_ids, rating, message", [
+    (["v000002"], "DISLIKE", "Rating must be LIKE or INDIFFERENT"),
+    ([], "LIKE", "Nothing selected"),
+])
+def test_rate_with_bad_input_is_refused_before_any_request(env, video_ids, rating, message):
+    lib, fake = env
+    fake.calls.clear()
+    with pytest.raises(OpError, match=message):
+        lib.rate_tracks(video_ids, rating)
+    assert fake.calls == []
+
+
 def test_artist_lists_albums_eps_and_singles_with_years(env):
     lib, fake = env
     years = {a.title: a.year for a in fake.albums.values() if a.artists == "Radiohead"}
@@ -381,3 +513,226 @@ def test_playlist_and_search_tracks_carry_song_key(env):
     assert tracks and hits
     assert [t["songKey"] for t in tracks] == [song_key(t["title"], t["artists"]) for t in tracks]
     assert [t["songKey"] for t in hits] == [song_key(t["title"], t["artists"]) for t in hits]
+
+
+def _remove_three(lib, fake, pid, other):
+    return lib.remove_entries({pid: sets(fake, pid)[2:5]})
+
+
+def _add_three_on_top(lib, fake, pid, other):
+    present = set(vids(fake, pid))
+    return lib.add_tracks(pid, [v for v in fake.catalog if v not in present][:3], {"type": "top"})
+
+
+def _sort_by_title(lib, fake, pid, other):
+    return lib.sort_playlist(pid, "title")
+
+
+def _last_two_to_top(lib, fake, pid, other):
+    return lib.reposition(pid, sets(fake, pid)[-2:], {"type": "top"})
+
+
+def _move_two_to_other(lib, fake, pid, other):
+    present = set(vids(fake, other))
+    picks = [s for v, s in fake.entries(pid) if v not in present][:2]
+    return lib.move_entries(pid, picks, other, None)
+
+
+@pytest.mark.parametrize("edit", [_remove_three, _add_three_on_top, _sort_by_title, _last_two_to_top,
+                                  _move_two_to_other])
+def test_undo_puts_every_playlist_the_edit_changed_back(env, edit):
+    lib, fake = env
+    pid, other = owned_ids(fake)[:2]
+    before = {pid: vids(fake, pid), other: vids(fake, other)}
+    j = run(lib, edit(lib, fake, pid, other))
+    assert {pid: vids(fake, pid), other: vids(fake, other)} != before
+
+    run(lib, lib.undo_op(j.op_id))
+
+    assert {pid: vids(fake, pid), other: vids(fake, other)} == before
+
+
+def test_edit_job_records_its_first_snapshot_of_each_playlist_for_undo(env):
+    lib, fake = env
+    pid, other = owned_ids(fake)[:2]
+    j = run(lib, _move_two_to_other(lib, fake, pid, other))
+
+    assert [s["playlist"] for s in j.snapshots] == [other, pid]
+    assert lib.store.op(j.op_id)["undo"] == {"type": "restore", "snapshots": j.snapshots}
+
+
+def test_undo_of_like_unlikes_only_the_tracks_it_liked(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    liked, unliked = _split_by_liked(fake, pid)
+    before = _liked(fake)
+    j = run(lib, lib.rate_tracks([liked[0], unliked[0], unliked[1]], "LIKE"))
+
+    u = run(lib, lib.undo_op(j.op_id))
+
+    assert u.result == {"rated": 2}
+    assert _liked(fake) == before
+
+
+def test_undo_of_unlike_likes_the_tracks_again(env):
+    lib, fake = env
+    picks = _liked(fake)[5:7]
+    j = run(lib, lib.rate_tracks(picks, "INDIFFERENT"))
+
+    run(lib, lib.undo_op(j.op_id))
+
+    assert set(_liked(fake)[:2]) == set(picks)
+
+
+def test_undone_change_names_its_undo_and_refuses_a_second_undo(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    j = run(lib, lib.remove_entries({pid: sets(fake, pid)[:2]}))
+    u = run(lib, lib.undo_op(j.op_id))
+
+    assert lib.store.op(j.op_id)["undoneBy"] == u.op_id
+    with pytest.raises(OpError, match="already undone"):
+        lib.undo_op(j.op_id)
+
+
+def test_undo_of_undo_brings_the_change_back(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    j = run(lib, lib.remove_entries({pid: sets(fake, pid)[:2]}))
+    after_remove = vids(fake, pid)
+    u = run(lib, lib.undo_op(j.op_id))
+
+    run(lib, lib.undo_op(u.op_id))
+
+    assert vids(fake, pid) == after_remove
+
+
+def test_undo_refused_once_its_snapshot_is_no_longer_kept(tmp_path):
+    cfg = Config(home=tmp_path, demo=True)
+    cfg.ensure()
+    fake = FakeBackend(seed=3)
+    lib = Library(fake, Store(cfg.db_file, snapshots_per_playlist=1), JobManager(), cfg)
+    pid = owned_ids(fake)[0]
+    first = run(lib, lib.remove_entries({pid: sets(fake, pid)[:1]}))
+    run(lib, lib.remove_entries({pid: sets(fake, pid)[:1]}))
+
+    assert lib.store.op(first.op_id)["undo"] is None
+    with pytest.raises(OpError, match="no longer kept"):
+        lib.undo_op(first.op_id)
+
+
+def test_undo_refused_for_change_without_undo_data(env):
+    lib, _ = env
+    lib.create_playlist("Fresh one")
+    entry = lib.store.history()[0]
+    assert entry["kind"] == "create", entry
+
+    with pytest.raises(OpError, match="cannot be undone"):
+        lib.undo_op(entry["id"])
+
+
+def test_undo_of_unknown_operation_raises_key_error(env):
+    lib, _ = env
+    with pytest.raises(KeyError):
+        lib.undo_op(987654)
+
+
+def add_song(fake, vid, title, artists="Zorvex Band", album="Glimmerfall"):
+    """Adds a track to the fake catalog whose words appear in no generated track."""
+    fake.catalog[vid] = Track(videoId=vid, title=title, artists=artists, album=album)
+
+
+def cache_playlist_with(lib, fake, pid, video_ids):
+    """Sets the playlist's entries to `video_ids`, with set ids `<pid>-<position>`, and caches it."""
+    fake.playlists[pid]["entries"] = [(v, f"{pid}-{i}") for i, v in enumerate(video_ids)]
+    lib.playlist(pid, refresh=True)
+
+
+def plain_vids(fake, count):
+    """Catalog videos that the find tests' queries never match."""
+    picked = [v for v, t in fake.catalog.items() if "quartz" not in t.title.casefold()][:count]
+    assert len(picked) == count, "fake catalog too small"
+    return picked
+
+
+def test_find_lists_song_once_with_place_in_each_playlist(env):
+    lib, fake = env
+    p1, p2 = owned_ids(fake)[:2]
+    add_song(fake, "vq1", "Quartzline Anthem")
+    cache_playlist_with(lib, fake, p1, plain_vids(fake, 1) + ["vq1"])
+    cache_playlist_with(lib, fake, p2, ["vq1"])
+
+    result = lib.find_in_cache("quartzline")
+
+    assert result["songs"] == [{
+        "songKey": song_key("Quartzline Anthem", "Zorvex Band"), "title": "Quartzline Anthem",
+        "artists": "Zorvex Band", "album": "Glimmerfall",
+        "places": [
+            {"playlist": p1, "playlistTitle": fake.playlists[p1]["title"], "pos": 1, "setVideoId": f"{p1}-1",
+             "videoId": "vq1"},
+            {"playlist": p2, "playlistTitle": fake.playlists[p2]["title"], "pos": 0, "setVideoId": f"{p2}-0",
+             "videoId": "vq1"},
+        ]}]
+
+
+def test_find_groups_versions_of_one_song_under_first_match(env):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    add_song(fake, "vq1", "Quartzline Anthem")
+    add_song(fake, "vq1-video", "Quartzline Anthem (Official Video)", album="")
+    cache_playlist_with(lib, fake, pid, ["vq1", "vq1-video"])
+
+    songs = lib.find_in_cache("quartzline")["songs"]
+
+    assert [s["title"] for s in songs] == ["Quartzline Anthem"]
+    assert [p["videoId"] for p in songs[0]["places"]] == ["vq1", "vq1-video"]
+
+
+def test_find_counts_uncached_playlists_as_unloaded_and_skips_them(env):
+    lib, fake = env
+    p1, p2 = owned_ids(fake)[:2]
+    add_song(fake, "vq1", "Quartzline Anthem")
+    cache_playlist_with(lib, fake, p1, ["vq1"])
+    fake.playlists[p2]["entries"] = [("vq1", "uncached-0")]
+    listed = len(lib.playlists())
+
+    result = lib.find_in_cache("quartzline")
+
+    assert result["unloaded"] == listed - 1
+    assert [p["playlist"] for s in result["songs"] for p in s["places"]] == [p1]
+
+
+@pytest.mark.parametrize("query", ["quartzline", "ZORVEX", "glimmer"])
+def test_find_matches_title_artist_or_album_ignoring_case(env, query):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    add_song(fake, "vq1", "Quartzline Anthem")
+    cache_playlist_with(lib, fake, pid, plain_vids(fake, 2) + ["vq1"])
+
+    songs = lib.find_in_cache(query)["songs"]
+
+    assert [(s["title"], [p["pos"] for p in s["places"]]) for s in songs] == [("Quartzline Anthem", [2])]
+
+
+@pytest.mark.parametrize("query", ["", "q", "  q  "])
+def test_find_with_query_under_two_characters_returns_nothing(env, query):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    add_song(fake, "vq1", "Quartzline Anthem")
+    cache_playlist_with(lib, fake, pid, ["vq1"])
+
+    assert lib.find_in_cache(query) == {"songs": [], "unloaded": 0}
+
+
+def test_find_limit_caps_songs_but_keeps_every_place_of_listed_songs(env):
+    lib, fake = env
+    p1, p2 = owned_ids(fake)[:2]
+    add_song(fake, "vq-ballad", "Quartzline Ballad")
+    add_song(fake, "vq-anthem", "Quartzline Anthem")
+    cache_playlist_with(lib, fake, p1, ["vq-ballad", "vq-anthem"])
+    cache_playlist_with(lib, fake, p2, ["vq-anthem", "vq-ballad"])
+
+    songs = lib.find_in_cache("quartzline", limit=1)["songs"]
+
+    assert [(s["title"], [(p["playlist"], p["pos"]) for p in s["places"]]) for s in songs] == [
+        ("Quartzline Ballad", [(p1, 0), (p2, 1)])]

@@ -34,6 +34,9 @@ class Job:
     error: str = ""
     log: list[str] = field(default_factory=list)
     touched: set[str] = field(default_factory=set)  # playlist ids changed - UI refreshes these
+    # snapshots that undo this job: [{"playlist": id, "snapshot": snapshot id}], the first one of each playlist
+    snapshots: list[dict[str, Any]] = field(default_factory=list)
+    op_id: int | None = None  # oplog entry of the finished operation; undone through it
     created: float = field(default_factory=time.time)
     finished: float | None = None
     _cancel: threading.Event = field(default_factory=threading.Event)
@@ -72,6 +75,7 @@ class Job:
             "done": self.done, "total": self.total, "message": self.message, "error": self.error,
             "log": self.log[-30:], "touched": sorted(self.touched), "created": self.created,
             "finished": self.finished, "hasResult": self.result is not None,
+            "snapshots": list(self.snapshots), "opId": self.op_id,
         }
 
 

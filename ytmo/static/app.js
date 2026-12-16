@@ -10,7 +10,7 @@ const S = {
   playlists: [],
   current: null,        // {id,title,owned,fetched_at,tracks:[...]}
   sel: new Set(),       // row keys
-  lastClicked: null,    // row key for shift-range
+  focusKey: null,       // row key of the keyboard focus row; also the anchor of shift-click ranges
   filter: "",
   plFilter: "",
   viewSort: null,       // {key, desc}
@@ -19,7 +19,7 @@ const S = {
   jobs: new Map(),
   pollTimer: null,
   drag: null,           // payload of the current drag (dataTransfer is unreadable during dragover)
-  pending: new Set(),   // row keys with an edit in flight
+  pending: new Map(),   // row key -> kind of the edit in flight on it ("rate", "remove", "move")
   status: null,
 };
 
@@ -50,19 +50,28 @@ async function api(method, url, body) {
   return data;
 }
 
-function toast(msg, err = false) {
+// `action` ({label, run}) adds a button; such a toast stays longer and closes when the button is used.
+function toast(msg, err = false, action = null) {
   const el = document.createElement("div");
   el.className = "toast" + (err ? " err" : "");
   el.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.className = "toast-action";
+    b.textContent = action.label;
+    b.onclick = () => { el.remove(); action.run(); };
+    el.append(b);
+  }
   $("#toasts").append(el);
-  setTimeout(() => el.remove(), err ? 7000 : 3500);
+  setTimeout(() => el.remove(), action ? 10000 : err ? 7000 : 3500);
+  return el;
 }
 
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e), true); } };
 
 // ------------------------------------------------------------------ boot
 async function boot() {
-  $("#ver").textContent = "v" + window.YTMO.version;
+  $("#brand").title = "ytmo " + window.YTMO.version;
   const st = await api("GET", "/api/status");
   S.status = st;
   $("#demo-badge").hidden = !st.demo;
@@ -99,18 +108,47 @@ async function loadPlaylists(refresh) {
   renderPlaylists();
 }
 
+// Every rate job changes Liked Music: true until the playlist list re-read after it has landed.
+const likesSyncing = () => [...S.jobs.values()].some((j) => (j.kind === "rate" || j.touchesLikes) && !j.settled);
+
 function isEditable(p) { return p && p.owned !== false && p.id !== "LM" && p.id !== "SE"; }
+
+// Sidebar order and pins, kept in this browser. `openedAt`: playlist id -> when it was last opened here (ms).
+const SIDEBAR_SORTS = [["youtube", "YouTube Music order"], ["name", "Name"], ["count", "Track count"], ["recent", "Recently opened"]];
+const sidebarPrefs = Object.assign({ sort: "youtube", pinned: [], openedAt: {} },
+  JSON.parse(localStorage.getItem("ytmo.sidebar") || "{}"));
+const saveSidebarPrefs = () => localStorage.setItem("ytmo.sidebar", JSON.stringify(sidebarPrefs));
+
+// Liked Music first, then pinned playlists, then the rest; each group in the chosen sort.
+function sidebarOrder(playlists) {
+  const compare = {
+    youtube: () => 0,  // the sort is stable, so this keeps the order YouTube Music lists them in
+    name: (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" }),
+    count: (a, b) => (b.count ?? -1) - (a.count ?? -1),
+    recent: (a, b) => (sidebarPrefs.openedAt[b.id] || 0) - (sidebarPrefs.openedAt[a.id] || 0),
+  }[sidebarPrefs.sort] || (() => 0);
+  const pinned = new Set(sidebarPrefs.pinned);
+  const group = (p) => p.id === "LM" ? 0 : pinned.has(p.id) ? 1 : 2;
+  return [...playlists].sort((a, b) => group(a) - group(b) || compare(a, b));
+}
 
 function renderPlaylists() {
   const q = fold(S.plFilter);
-  const items = S.playlists.filter((p) => !q || fold(p.title).includes(q));
+  const pinned = new Set(sidebarPrefs.pinned);
+  const items = sidebarOrder(S.playlists.filter((p) => !q || fold(p.title).includes(q)));
   $("#pl-list").innerHTML = items.map((p) => `
-    <li class="pl-item${S.current && S.current.id === p.id ? " active" : ""}" data-id="${esc(p.id)}" title="${esc(p.title)}">
+    <li class="pl-item${S.current && S.current.id === p.id ? " active" : ""}${pinned.has(p.id) ? " pinned" : ""}" data-id="${esc(p.id)}" title="${esc(p.title)}">
       <span class="pl-name">${esc(p.title)}</span>
       ${p.owned === false || p.id === "LM" ? `<span class="ro" title="Read-only: you can copy from it, not edit it">RO</span>` : ""}
+      ${p.id === "LM" && likesSyncing() ? `<span class="spinner" title="Likes are being updated"></span>` : ""}
+      ${p.id === "LM" ? "" : `<button class="pin" data-pin="${esc(p.id)}" title="${pinned.has(p.id) ? "Unpin" : "Pin to the top"}">${pinned.has(p.id) ? "★" : "☆"}</button>`}
       <span class="pl-count">${p.count ?? ""}</span>
     </li>`).join("");
 }
+
+$("#pl-sort").innerHTML = SIDEBAR_SORTS.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
+$("#pl-sort").value = sidebarPrefs.sort;
+$("#pl-sort").onchange = (e) => { sidebarPrefs.sort = e.target.value; saveSidebarPrefs(); renderPlaylists(); };
 
 $("#pl-filter").oninput = (e) => { S.plFilter = e.target.value; renderPlaylists(); };
 $("#pl-refresh").onclick = guard(async () => {
@@ -128,6 +166,14 @@ document.addEventListener("visibilitychange", () => {
 $("#pl-new").onclick = () => newPlaylistDialog();
 
 $("#pl-list").addEventListener("click", (e) => {
+  const pin = e.target.closest("[data-pin]");
+  if (pin) {
+    const id = pin.dataset.pin;
+    sidebarPrefs.pinned = sidebarPrefs.pinned.includes(id) ? sidebarPrefs.pinned.filter((x) => x !== id) : [...sidebarPrefs.pinned, id];
+    saveSidebarPrefs();
+    renderPlaylists();
+    return;
+  }
   const li = e.target.closest(".pl-item");
   if (li) openPlaylist(li.dataset.id);
 });
@@ -161,7 +207,7 @@ $("#pl-list").addEventListener("drop", guard(async (e) => {
     const copy = e.ctrlKey || e.altKey || e.metaKey || !d.sourceEditable;
     await transfer(copy ? "copy" : "move", d, target, { type: "end" });
   } else {
-    await submit(api("POST", "/api/ops/add", { target, videoIds: d.videoIds, position: { type: "end" }, label: d.label }));
+    await submit(api("POST", "/api/ops/add", { target, videoIds: await dragVideoIds(d), position: { type: "end" }, label: d.label }));
   }
 }));
 
@@ -191,18 +237,91 @@ function showPlaylist(data, keepSel) {
   const id = data.id;
   const prevScroll = S.current && S.current.id === id ? $("#table-wrap").scrollTop : 0;
   const switched = !S.current || S.current.id !== id;
+  const before = S.current;
   S.current = data;
-  if (switched) { S.filter = ""; $("#tr-filter").value = ""; S.viewSort = null; S.lastClicked = null; }
+  if (switched) { S.filter = ""; $("#tr-filter").value = ""; S.viewSort = null; S.focusKey = null; }
+  const newKeyOf = switched ? null : rowKeyMapper(before.tracks, data.tracks);
   if (!keepSel || switched) S.sel.clear();
-  else { const keys = new Set(data.tracks.map(rowKeyOf)); for (const k of [...S.sel]) if (!keys.has(k)) S.sel.delete(k); }
-  S.pending.clear();
+  else S.sel = new Set([...S.sel].map(newKeyOf).filter(Boolean));
+  if (!switched && S.focusKey) S.focusKey = newKeyOf(S.focusKey);
+  // a queued edit keeps its rows pending until its own job finishes
+  if (switched || !jobsActive()) S.pending.clear();
+  else S.pending = new Map([...S.pending].map(([k, kind]) => [newKeyOf(k), kind]).filter(([k]) => k));
   localStorage.setItem("ytmo.last", id);
+  if (switched) { sidebarPrefs.openedAt[id] = Date.now(); saveSidebarPrefs(); }
   const p = S.playlists.find((x) => x.id === id);
   if (p) { p.count = data.tracks.length; p.owned = data.owned; }
   renderPlaylists();
   renderPlaylist();
   $("#table-wrap").scrollTop = switched ? 0 : prevScroll;
   updatePanelMarks();
+  loadYears();
+}
+
+// Looks up the albums of the shown playlist whose release year is not cached yet: one read at a time with a pause
+// between reads, so a large playlist never fires a burst of requests. Albums stay cached, so each is read once.
+// Every few albums, and at the end, the cached playlist is read again for the server's year-sort ranks; that
+// render, another playlist or a newer reply starts a new loop, which ends this one.
+const YEAR_LOOKUP_GAP_MS = 500;
+const YEAR_LOOKUPS_PER_RELOAD = 20;
+const YEAR_LOOKUP_MAX_FAILURES_IN_ROW = 3;
+const failedAlbums = new Set();   // lookups that failed; retried only after a page reload
+let yearLookupRun = 0;
+async function loadYears() {
+  const run = ++yearLookupRun;
+  const shown = S.current;
+  const pending = (shown.uncachedAlbums || []).filter((id) => !failedAlbums.has(id));
+  const todo = pending.slice(0, YEAR_LOOKUPS_PER_RELOAD);
+  if (!todo.length) return;
+  let failuresInRow = 0;
+  for (const [n, albumId] of todo.entries()) {
+    if (run !== yearLookupRun) return;
+    $("#pl-years").textContent = ` · looking up release years: ${pending.length - n} album(s) left`;
+    try {
+      const album = await api("GET", `/api/albums/${encodeURIComponent(albumId)}`);
+      failuresInRow = 0;
+      if (run === yearLookupRun) showAlbumYear(albumId, album.year);
+    } catch (e) {
+      failedAlbums.add(albumId);
+      if (++failuresInRow >= YEAR_LOOKUP_MAX_FAILURES_IN_ROW) {
+        if (run === yearLookupRun) { $("#pl-years").textContent = ""; toast(`Release year lookup stopped: ${e.message}`, true); }
+        return;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, YEAR_LOOKUP_GAP_MS));
+  }
+  if (run !== yearLookupRun) return;
+  $("#pl-years").textContent = "";
+  if (jobsActive() || S.drag) return;  // a finished job reloads the playlist anyway
+  const fresh = await api("GET", `/api/playlists/${encodeURIComponent(shown.id)}`).catch(() => null);
+  if (fresh && run === yearLookupRun && S.current === shown && !jobsActive() && !S.drag) showPlaylist(fresh, true);
+}
+
+// Fills the Year cells of the album's rows with the album's year field until the next reload brings the server's
+// parsed year and sort ranks.
+function showAlbumYear(albumId, year) {
+  for (const t of S.current.tracks) if (t.albumId === albumId) t.year = year;
+  for (const tr of $$("#tbody tr.row")) {
+    if (S.current.tracks[+tr.dataset.i].albumId === albumId) tr.querySelector(".c-year").textContent = year;
+  }
+}
+
+// Maps a row key of the old track list to the key of the same row in the new one, or null when it is gone.
+// Read-only playlists key rows by index, so an index key follows its video to wherever it moved.
+function rowKeyMapper(oldTracks, newTracks) {
+  const keys = new Set(newTracks.map(rowKeyOf));
+  const newIndexes = new Map();
+  newTracks.forEach((t, i) => { if (!newIndexes.has(t.videoId)) newIndexes.set(t.videoId, []); newIndexes.get(t.videoId).push(i); });
+  return (k) => {
+    if (!k.startsWith("idx:")) return keys.has(k) ? k : null;
+    const oldIndex = +k.slice(4);
+    // the same video more than once: take the occurrence nearest to the old position
+    let nearest = null;
+    for (const i of newIndexes.get(oldTracks[oldIndex]?.videoId) || []) {
+      if (nearest === null || Math.abs(i - oldIndex) < Math.abs(nearest - oldIndex)) nearest = i;
+    }
+    return nearest === null ? null : `idx:${nearest}`;
+  };
 }
 
 function rowKeyOf(t, i) { return t.setVideoId || `idx:${i ?? S.current.tracks.indexOf(t)}`; }
@@ -211,7 +330,11 @@ function visibleRows() {
   const tr = S.current.tracks.map((t, i) => ({ t, i, key: t.setVideoId || `idx:${i}` }));
   const q = fold(S.filter).trim();
   let rows = q ? tr.filter(({ t }) => fold(`${t.title} ${t.artists} ${t.album}`).includes(q)) : tr;
-  if (S.viewSort) {
+  if (S.viewSort && S.viewSort.key === "year") {
+    // ranks come from the server's year sort, so the preview matches what "Apply this order" does
+    const rank = S.viewSort.desc ? "yearRankDesc" : "yearRank";
+    rows = [...rows].sort((a, b) => a.t[rank] - b.t[rank]);
+  } else if (S.viewSort) {
     const { key, desc } = S.viewSort;
     const k = {
       pos: (r) => r.i,
@@ -238,10 +361,14 @@ function renderPlaylist() {
   const unavailable = pl.tracks.filter((t) => !t.available).length;
   $("#pl-meta").innerHTML = `${pl.tracks.length} tracks · ${fmtLong(total)}` +
     (unavailable ? ` · <span title="Greyed-out rows">${unavailable} unavailable</span>` : "") +
-    ` · loaded ${ago(pl.fetched_at)}` +
-    (pl.owned ? "" : ` · <span class="ro-badge">read-only — you can copy from it</span>`);
+    ` · loaded ${ago(pl.fetched_at)}<span id="pl-years"></span>` +
+    (pl.id === "LM" ? ` · <span class="ro-badge">order is fixed — you can copy from it and unlike tracks</span>`
+      : pl.owned ? "" : ` · <span class="ro-badge">read-only — you can copy from it</span>`);
   $("#pl-open").href = pl.id === "LM" ? "https://music.youtube.com/playlist?list=LM" : `https://music.youtube.com/playlist?list=${encodeURIComponent(pl.id)}`;
   $("#sort-select").disabled = !pl.owned;
+  const editable = isEditable(pl);
+  $("#panel").classList.toggle("ro-target", !editable);
+  $("#panel-note").textContent = editable ? "" : `“${pl.title}” is read-only: open one of your playlists to add music to it.`;
   renderRows();
 }
 
@@ -249,15 +376,17 @@ function renderRows() {
   const pl = S.current;
   const rows = visibleRows();
   const html = rows.map(({ t, i, key }) => `
-    <tr class="row${S.sel.has(key) ? " sel" : ""}${t.available ? "" : " unavail"}${S.pending.has(key) ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="true">
+    <tr class="row${S.sel.has(key) ? " sel" : ""}${S.focusKey === key ? " focus" : ""}${t.available ? "" : " unavail"}${S.pending.has(key) ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="true">
       <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}></td>
-      <td class="c-n">${i + 1}</td>
+      <td class="c-n"><span class="n">${i + 1}</span><button class="play" tabindex="-1" title="Play in YouTube Music (new tab)">▶</button></td>
       <td class="c-title"><div class="t-cell">${img(t.thumb)}<span class="t-title" title="${esc(t.title)}">${esc(t.title)}${t.explicit ? `<span class="badge e">E</span>` : ""}${typeBadge(t.videoType)}</span></div></td>
       <td class="c-artist" title="${esc(t.artists)}">${esc(t.artists)}</td>
       <td class="c-album" title="${esc(t.album)}">${esc(t.album)}</td>
+      <td class="c-year">${esc(t.year ?? "")}</td>
+      <td class="c-like">${heartCell(t, key)}</td>
       <td class="c-dur">${t.duration ? fmtDur(t.duration) : ""}</td>
     </tr>`).join("");
-  $("#tbody").innerHTML = html || `<tr><td colspan="6" class="muted pad">${S.filter ? "No tracks match the filter." : "This playlist is empty. Search on the right and drag songs here."}</td></tr>`;
+  $("#tbody").innerHTML = html || `<tr><td colspan="8" class="muted pad">${S.filter ? "No tracks match the filter." : "This playlist is empty. Search on the right and drag songs here."}</td></tr>`;
   $$(".tracks th.sortable").forEach((th) => {
     const k = th.dataset.k;
     const on = S.viewSort && S.viewSort.key === k;
@@ -265,18 +394,29 @@ function renderRows() {
   });
   $("#viewsort").hidden = !S.viewSort;
   if (S.viewSort) {
-    $("#viewsort-label").textContent = `Viewing sorted by ${S.viewSort.key}${S.viewSort.desc ? " ↓" : ""} — drag-reorder is off`;
-    $("#viewsort-apply").hidden = !pl.owned || S.viewSort.key === "pos";
+    $("#viewsort-label").textContent = `Preview ${viewSortLabel(S.viewSort)}`;
+    $("#viewsort-apply").hidden = !pl.owned || isPlaylistOrder(S.viewSort);
   }
   updateSelbar(rows);
+}
+
+function heartCell(t, key) {
+  if (S.pending.get(key) === "rate") return `<span class="spinner" title="Updating the like on YouTube Music"></span>`;
+  const liked = t.likeStatus === "LIKE";
+  return `<button class="heart${liked ? " liked" : ""}" title="${liked ? "Unlike" : "Like"}">${liked ? "♥" : "♡"}</button>`;
 }
 
 function updateSelbar(rows = visibleRows()) {
   const n = S.sel.size;
   $("#selbar").hidden = n === 0;
+  document.body.classList.toggle("has-selbar", n > 0);
   $("#sel-count").textContent = `${n} selected`;
   const owned = S.current && S.current.owned;
   for (const id of ["#sel-move", "#sel-remove", "#sel-top", "#sel-bottom"]) $(id).disabled = !owned;
+  // an unknown status (older cache rows) leaves both enabled; the job skips tracks already in that state
+  const likes = n ? selectedEntries().map((r) => r.t.likeStatus) : [];
+  $("#sel-like").disabled = likes.every((s) => s === "LIKE");
+  $("#sel-unlike").disabled = likes.every((s) => s === "INDIFFERENT" || s === "DISLIKE");
   const vis = rows.length;
   const selVis = rows.filter((r) => S.sel.has(r.key)).length;
   $("#chk-all").checked = vis > 0 && selVis === vis;
@@ -287,6 +427,7 @@ function syncSelClasses() {
   for (const tr of $$("#tbody tr.row")) {
     const on = S.sel.has(tr.dataset.key);
     tr.classList.toggle("sel", on);
+    tr.classList.toggle("focus", tr.dataset.key === S.focusKey);
     const cb = tr.querySelector("input");
     if (cb) cb.checked = on;
   }
@@ -305,12 +446,30 @@ $("#tracks thead").addEventListener("click", (e) => {
   else S.viewSort = { key: k, desc: false };
   renderRows();
 });
+// The view sort {key: "pos", desc: true} is the reversed playlist order; the server calls it "reverse".
+const isPlaylistOrder = (vs) => vs.key === "pos" && !vs.desc;
+function viewSortLabel({ key, desc }) {
+  if (key === "pos") return desc ? "reversed order" : "playlist order";
+  const names = { title: "title", artist: "artist → album → title", album: "album → artist → title", duration: "duration", year: "release year" };
+  const dirs = key === "duration" ? [" (shortest first)", " (longest first)"] : key === "year" ? [" (oldest first)", " (newest first)"] : ["", " (descending)"];
+  return `by ${names[key]}${dirs[desc ? 1 : 0]}`;
+}
+
+async function confirmReorder(how) {
+  const n = S.current.tracks.length;
+  return askConfirm({
+    title: `Reorder “${S.current.title}” (${n} tracks) ${how}?`,
+    text: `The new order is saved to YouTube Music. Each moved track is one request (~0.4 s), so a full re-sort of ${n} tracks can take up to ~${Math.max(1, Math.round(n * 0.4 / 60))} min. Already-ordered stretches are left alone. A snapshot is saved first.`,
+    ok: "Reorder",
+  });
+}
+
 $("#viewsort-clear").onclick = () => { S.viewSort = null; renderRows(); };
 $("#viewsort-apply").onclick = guard(async () => {
-  const { key, desc } = S.viewSort;
-  const k = key === "duration" ? "duration" : key;
-  if (!confirm(`Reorder “${S.current.title}” on YouTube Music by ${key}${desc ? " (descending)" : ""}?\nA snapshot is saved first.`)) return;
-  await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key: k, descending: desc }));
+  const vs = S.viewSort;
+  if (!await confirmReorder(viewSortLabel(vs))) return;
+  const reverse = vs.key === "pos";
+  await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key: reverse ? "reverse" : vs.key, descending: !reverse && vs.desc }));
   S.viewSort = null;
   renderRows();
 });
@@ -327,31 +486,72 @@ $("#tbody").addEventListener("click", (e) => {
   const tr = e.target.closest("tr.row");
   if (!tr) return;
   const key = tr.dataset.key;
+  e.target.closest("button")?.blur();  // a focused button would keep arrow keys and Space from the rows
+  if (e.target.closest(".heart")) { S.focusKey = key; rateTrack(+tr.dataset.i, key); return; }
+  if (e.target.closest(".play")) { S.focusKey = key; playTrack(+tr.dataset.i); return; }
   const isBox = e.target.matches("input[type=checkbox]");
-  if (e.shiftKey && S.lastClicked) {
+  if (e.shiftKey && S.focusKey) {
     const keys = visibleRows().map((r) => r.key);
-    const a = keys.indexOf(S.lastClicked), b = keys.indexOf(key);
+    const a = keys.indexOf(S.focusKey), b = keys.indexOf(key);
     if (a >= 0 && b >= 0) {
       if (!(e.ctrlKey || e.metaKey)) S.sel.clear();
       keys.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((k) => S.sel.add(k));
     }
   } else if (isBox || e.ctrlKey || e.metaKey) {
     S.sel.has(key) ? S.sel.delete(key) : S.sel.add(key);
-    S.lastClicked = key;
+    S.focusKey = key;
   } else {
     const only = S.sel.size === 1 && S.sel.has(key);
     S.sel.clear();
     if (!only) S.sel.add(key);
-    S.lastClicked = key;
+    S.focusKey = key;
   }
   syncSelClasses();
 });
 $("#tbody").addEventListener("dblclick", (e) => {
   const tr = e.target.closest("tr.row");
-  if (!tr) return;
-  const t = S.current.tracks[+tr.dataset.i];
-  window.open(`https://music.youtube.com/watch?v=${encodeURIComponent(t.videoId)}`, "_blank", "noopener");
+  if (!tr || e.target.closest(".heart, .play")) return;
+  playTrack(+tr.dataset.i);
 });
+
+function playTrack(index) {
+  const t = S.current.tracks[index];
+  window.open(`https://music.youtube.com/watch?v=${encodeURIComponent(t.videoId)}`, "_blank", "noopener");
+}
+
+// Arrow keys, Home and End move the focus row; with Shift they also select every row passed over.
+function moveFocus(key, extend) {
+  const keys = visibleRows().map((r) => r.key);
+  if (!keys.length) return;
+  const at = keys.indexOf(S.focusKey);
+  const wanted = { ArrowDown: at + 1, ArrowUp: at < 0 ? 0 : at - 1, Home: 0, End: keys.length - 1 }[key];
+  const to = Math.max(0, Math.min(keys.length - 1, wanted));
+  if (extend) {
+    const from = at < 0 ? to : at;
+    keys.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((k) => S.sel.add(k));
+  }
+  S.focusKey = keys[to];
+  syncSelClasses();
+  $(`#tbody tr.row[data-key="${CSS.escape(S.focusKey)}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
+// The focus row is outlined only while the keyboard is in use.
+document.addEventListener("mousedown", () => document.body.classList.remove("kbd-nav"));
+
+function showShortcuts() {
+  const keys = [
+    ["Click", "select one track"], ["Ctrl / ⌘ + click", "add or remove one track"], ["Shift + click", "select a range"],
+    ["↑ ↓", "move the focus row"], ["Shift + ↑ ↓", "select while moving"], ["Home / End", "first / last track"],
+    ["Space", "select or unselect the focus row"], ["Ctrl / ⌘ + A", "select all shown tracks"],
+    ["Esc", "clear the selection"], ["Delete", "remove the selected tracks"],
+    ["▶ or double-click", "play in YouTube Music"], ["Drag", "move to a playlist or position"],
+    ["Ctrl / Alt + drag", "copy instead of move"], ["?", "this help"],
+  ];
+  openModal(`
+    <div class="modal-head"><h2>Keyboard and mouse</h2><button class="icon-btn" data-close>✕</button></div>
+    <div class="modal-body"><table class="shortcuts">${keys.map(([k, what]) => `<tr><td><kbd>${k}</kbd></td><td>${what}</td></tr>`).join("")}</table></div>
+    <div class="modal-foot"><button class="btn primary" data-close>Close</button></div>`, "narrow");
+}
 
 function selectedEntries() {
   // in playlist order, regardless of view sort
@@ -359,8 +559,20 @@ function selectedEntries() {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.matches("input, textarea, select") || !$("#modal-bg").hidden || !S.current) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+  if (e.target.matches("input, textarea, select") || !$("#modal-bg").hidden || !$("#confirm-bg").hidden) return;
+  if (e.key === "?") { e.preventDefault(); showShortcuts(); return; }
+  if (!S.current) return;
+  const onControl = e.target.closest("button, a");  // Space and arrows keep their own meaning there
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && !onControl && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    document.body.classList.add("kbd-nav");
+    moveFocus(e.key, e.shiftKey);
+  } else if (e.key === " " && !onControl && S.focusKey) {
+    e.preventDefault();
+    document.body.classList.add("kbd-nav");
+    S.sel.has(S.focusKey) ? S.sel.delete(S.focusKey) : S.sel.add(S.focusKey);
+    syncSelClasses();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
     e.preventDefault();
     visibleRows().forEach((r) => S.sel.add(r.key));
     syncSelClasses();
@@ -374,6 +586,8 @@ document.addEventListener("keydown", (e) => {
 
 $("#sel-clear").onclick = () => { S.sel.clear(); syncSelClasses(); };
 $("#sel-remove").onclick = () => removeSelected();
+$("#sel-like").onclick = () => rateSelected("LIKE");
+$("#sel-unlike").onclick = () => rateSelected("INDIFFERENT");
 $("#sel-move").onclick = () => transferDialog("move");
 $("#sel-copy").onclick = () => transferDialog("copy");
 $("#sel-top").onclick = guard(() => reposition(selectedEntries().map((r) => r.key), { type: "top" }));
@@ -383,22 +597,50 @@ const removeSelected = guard(async () => {
   const items = selectedEntries();
   if (!items.length) return;
   const what = items.length === 1 ? `“${items[0].t.title}”` : `${items.length} tracks`;
-  if (!confirm(`Remove ${what} from “${S.current.title}”?\nA snapshot is saved first, so this can be undone from Snapshots.`)) return;
-  items.forEach((r) => S.pending.add(r.key));
+  if (!await askConfirm({ title: `Remove ${what} from “${S.current.title}”?`, text: "A snapshot is saved first, so this can be undone from Snapshots.", ok: "Remove", danger: true })) return;
+  items.forEach((r) => S.pending.set(r.key, "remove"));
   renderRows();
   await submit(api("POST", "/api/ops/remove", { items: { [S.current.id]: items.map((r) => r.t.setVideoId) }, label: `Remove ${what}` }));
   S.sel.clear();
+});
+
+const rateSelected = guard(async (rating) => {
+  const items = selectedEntries();
+  if (!items.length) return;
+  const what = items.length === 1 ? `“${items[0].t.title}”` : `${items.length} tracks`;
+  const one = items.length === 1;
+  const effect = rating === "LIKE"
+    ? `${one ? "It goes" : "They go"} to the top of Liked Music.`
+    : `${one ? "It is" : "They are"} taken out of Liked Music.`;
+  const verb = rating === "LIKE" ? "Like" : "Unlike";
+  if (!await askConfirm({ title: `${verb} ${what} on YouTube Music?`, text: effect, ok: verb })) return;
+  items.forEach((r) => S.pending.set(r.key, "rate"));
+  renderRows();
+  await submit(api("POST", "/api/ops/rate", { videoIds: items.map((r) => r.t.videoId), rating }));
+});
+
+// The heart toggles one track without a confirm, as in YouTube Music; the selection stays as it is.
+const rateTrack = guard(async (i, key) => {
+  const t = S.current.tracks[i];
+  if (!t || S.pending.has(key)) return;
+  const rating = t.likeStatus === "LIKE" ? "INDIFFERENT" : "LIKE";
+  S.pending.set(key, "rate");
+  renderRows();
+  await submit(api("POST", "/api/ops/rate", { videoIds: [t.videoId], rating }));
 });
 
 $("#sort-select").onchange = guard(async (e) => {
   const v = e.target.value;
   e.target.value = "";
   if (!v) return;
+  // a shuffle is drawn on the server, so it has no preview
+  if (v === "shuffle") {
+    if (await confirmReorder("in random order")) await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key: "shuffle" }));
+    return;
+  }
   const [key, dir] = v.split("-");
-  const labels = { artist: "artist", album: "album", title: "title", duration: "duration", year: "release year (albums, then EPs, then singles within a year)", reverse: "reversing the order", shuffle: "shuffling" };
-  const n = S.current.tracks.length;
-  if (!confirm(`Reorder “${S.current.title}” (${n} tracks) on YouTube Music by ${labels[key]}?\n\nEach moved track is one request (~0.4 s), so a full re-sort of ${n} tracks can take up to ~${Math.max(1, Math.round(n * 0.4 / 60))} min. Already-ordered stretches are left alone. A snapshot is saved first.`)) return;
-  await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key, descending: dir === "desc" }));
+  S.viewSort = key === "reverse" ? { key: "pos", desc: true } : { key, desc: dir === "desc" };
+  renderRows();
 });
 
 // ------------------------------------------------------------------ transfers
@@ -431,7 +673,7 @@ async function reposition(keys, position) {
   let idx = position.type === "top" ? 0 : rest.length;
   if (position.type === "before") { const j = rest.findIndex((t) => t.setVideoId === position.before); if (j >= 0) idx = j; }
   S.current.tracks = [...rest.slice(0, idx), ...moving, ...rest.slice(idx)];
-  keys.forEach((k) => S.pending.add(k));
+  keys.forEach((k) => S.pending.set(k, "move"));
   renderRows();
   await submit(api("POST", "/api/ops/move", { source: S.current.id, setVideoIds: keys, target: S.current.id, position }));
 }
@@ -469,7 +711,7 @@ function transferDialog(mode) {
     const position = { type: $("input[name=pos]:checked").value };
     const dupes = $("#tg-dupes").checked;
     closeModal();
-    if (mode === "move") d.keys.forEach((k) => S.pending.add(k)), renderRows();
+    if (mode === "move") d.keys.forEach((k) => S.pending.set(k, "move")), renderRows();
     await transfer(mode, d, chosen, position, dupes);
   });
 }
@@ -586,12 +828,31 @@ async function dropInto(position, e) {
     const copy = e.ctrlKey || e.altKey || e.metaKey || !d.sourceEditable;
     return transfer(copy ? "copy" : "move", d, S.current.id, position);
   }
-  return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds: d.videoIds, position, label: d.label }));
+  return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds: await dragVideoIds(d), position, label: d.label }));
+}
+
+// Videos of a "tracks" drag; an album drag carries only its search cache key, so its tracks load here.
+async function dragVideoIds(d) {
+  if (d.videoIds) return d.videoIds;
+  return (await albumTracks(d.albumKey)).map((t) => t.videoId);
 }
 
 // ------------------------------------------------------------------ add-music panel
-$("#btn-panel").onclick = () => { $("#layout").classList.toggle("no-panel"); localStorage.setItem("ytmo.panel", $("#layout").classList.contains("no-panel") ? "0" : "1"); };
-if (localStorage.getItem("ytmo.panel") === "0") $("#layout").classList.add("no-panel");
+function setPanelOpen(open) {
+  $("#layout").classList.toggle("no-panel", !open);
+  $("#btn-panel").setAttribute("aria-pressed", String(open));
+  localStorage.setItem("ytmo.panel", open ? "1" : "0");
+}
+$("#btn-panel").onclick = () => setPanelOpen($("#layout").classList.contains("no-panel"));
+setPanelOpen(localStorage.getItem("ytmo.panel") !== "0");
+
+function setCompactRows(compact) {
+  $("#tracks").classList.toggle("compact", compact);
+  $("#btn-compact").setAttribute("aria-pressed", String(compact));
+  localStorage.setItem("ytmo.compact", compact ? "1" : "0");
+}
+$("#btn-compact").onclick = () => setCompactRows(!$("#tracks").classList.contains("compact"));
+setCompactRows(localStorage.getItem("ytmo.compact") === "1");
 
 // ------------------------------------------------------------------ panel widths
 const PANEL_WIDTHS = {
@@ -982,20 +1243,10 @@ $("#results").addEventListener("dragstart", (e) => {
   }
   const r = searchCache.get(el.dataset.r);
   if (r.type === "album") {
-    if (!r.tracks) {
-      // album tracks aren't loaded yet: fetch now, but dragging needs data synchronously
-      e.preventDefault();
-      albumTracks(el.dataset.r).then(() => toast("Album loaded — drag it again")).catch((x) => toast(x.message, true));
-      return;
-    }
-    return setDrag(e, { kind: "tracks", videoIds: r.tracks.map((t) => t.videoId), label: `${releaseWord(r)} “${r.title}”` });
+    // tracks may not be loaded yet: the drop loads them (dragVideoIds)
+    return setDrag(e, { kind: "tracks", albumKey: el.dataset.r, label: `${releaseWord(r)} “${r.title}”` });
   }
   setDrag(e, { kind: "tracks", videoIds: [r.videoId], label: `“${r.title}”` });
-});
-// pre-load album tracks on hover so dragging an album works first time
-$("#results").addEventListener("mouseover", (e) => {
-  const el = e.target.closest(".r-item.album");
-  if (el) { const r = searchCache.get(el.dataset.r); if (r && !r.tracks && !r._loading) { r._loading = true; albumTracks(el.dataset.r).catch(() => { r._loading = false; }); } }
 });
 
 // ------------------------------------------------------------------ jobs
@@ -1004,6 +1255,7 @@ async function submit(promise) {
   try { job = await promise; } catch (e) { S.pending.clear(); if (S.current) renderRows(); throw e; }
   S.jobs.set(job.id, job);
   renderDock();
+  if (job.kind === "rate") renderPlaylists();
   pollJobs();
   return job;
 }
@@ -1015,12 +1267,14 @@ function pollJobs(initial = false) {
     if (initial) {
       initial = false;
       try { for (const j of await api("GET", "/api/jobs")) if (["queued", "running"].includes(j.status)) S.jobs.set(j.id, j); } catch {}
+      renderPlaylists();
     }
     const active = [...S.jobs.values()].filter((j) => ["queued", "running"].includes(j.status));
     for (const j of active) {
       try {
         const n = await api("GET", `/api/jobs/${j.id}`);
         n._seenAt = j._seenAt || Date.now();
+        n.touchesLikes = j.touchesLikes;  // set here, not by the server
         S.jobs.set(j.id, n);
         if (!["queued", "running"].includes(n.status)) await onJobFinished(n);
       } catch { /* server restarting? keep polling */ }
@@ -1031,12 +1285,39 @@ function pollJobs(initial = false) {
   S.pollTimer = setTimeout(tick, initial ? 0 : 300);
 }
 
+const UNDOABLE_KINDS = new Set(["add", "copy", "move", "remove", "reposition", "sort", "rate", "restore"]);
+const undoButtons = [];  // [{button, touched}] of result toasts still on screen
+
+// The result toast of a finished edit offers Undo. A later edit of the same playlists takes older Undo
+// buttons away, since undoing the older change would also roll back the newer one.
+function resultToast(j) {
+  const touched = j.touched || [];
+  for (const u of undoButtons) if (u.touched.some((p) => touched.includes(p))) u.button.remove();
+  undoButtons.splice(0, undoButtons.length, ...undoButtons.filter((u) => u.button.isConnected));
+  const msg = j.message || `${j.title}: done`;
+  if (!UNDOABLE_KINDS.has(j.kind) || !j.opId) return toast(msg);
+  const el = toast(msg, false, { label: "Undo", run: () => undoOp(j.opId, j.kind === "rate") });
+  undoButtons.push({ button: el.querySelector(".toast-action"), touched });
+}
+
+// `touchesLikes`: the undo changes ratings, so Liked Music shows its spinner until it is re-read.
+const undoOp = guard(async (opId, touchesLikes) => {
+  const job = await submit(api("POST", `/api/history/${opId}/undo`));
+  if (touchesLikes) { job.touchesLikes = true; renderPlaylists(); }
+});
+
 async function onJobFinished(j) {
-  if (j.status === "done") toast(j.message || `${j.title}: done`);
+  if (j.status === "done") resultToast(j);
   else if (j.status === "failed") toast(`${j.title} failed: ${j.error}`, true);
-  if (S.current && (j.touched || []).includes(S.current.id)) await openPlaylist(S.current.id, { keepSel: j.kind === "reposition" || j.kind === "sort" || j.kind === "add" });
-  else if (S.pending.size) { S.pending.clear(); if (S.current) await openPlaylist(S.current.id, { keepSel: true }); }
+  // a rating change touches only Liked Music, but the hearts of every playlist show it
+  const ratingChanged = j.kind === "rate" || j.touchesLikes;
+  if (S.current && ((j.touched || []).includes(S.current.id) || ratingChanged)) await openPlaylist(S.current.id, { keepSel: ["reposition", "sort", "add", "rate", "undo"].includes(j.kind) });
+  else if (S.pending.size) {
+    if (!jobsActive()) S.pending.clear();
+    if (S.current) await openPlaylist(S.current.id, { keepSel: true });
+  }
   if ((j.touched || []).length) { try { await loadPlaylists(false); } catch {} }
+  if (j.kind === "rate" || j.touchesLikes) { j.settled = true; renderPlaylists(); }
   if (j.kind === "dupes" && j.status === "done") showDupesResult(j.result);
   if (j.kind === "backup" && j.status === "done") {
     const a = document.createElement("a");
@@ -1085,7 +1366,38 @@ function openModal(html, cls = "") {
 }
 function closeModal() { $("#modal-bg").hidden = true; $("#modal").innerHTML = ""; }
 $("#modal-bg").addEventListener("click", (e) => { if (e.target.id === "modal-bg" || e.target.closest("[data-close]")) closeModal(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal-bg").hidden) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal-bg").hidden && $("#confirm-bg").hidden) closeModal(); });
+
+// A yes/no question over the page and over any open dialog, which stays open behind it.
+// Resolves true for the OK button, false for Cancel, Escape or a click beside it.
+function askConfirm({ title, text = "", ok = "OK", danger = false }) {
+  const bg = $("#confirm-bg");
+  bg.innerHTML = `
+    <div class="modal narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="modal-head"><h2 id="confirm-title">${esc(title)}</h2></div>
+      ${text ? `<div class="modal-body confirm-text">${esc(text)}</div>` : ""}
+      <div class="modal-foot"><button class="btn" data-answer="no">Cancel</button><button class="btn primary${danger ? " danger" : ""}" data-answer="yes">${esc(ok)}</button></div>
+    </div>`;
+  bg.hidden = false;
+  bg.querySelector("[data-answer=yes]").focus();
+  return new Promise((resolve) => {
+    const answer = (yes) => {
+      document.removeEventListener("keydown", onKey, true);
+      bg.onclick = null;
+      bg.hidden = true;
+      bg.innerHTML = "";
+      resolve(yes);
+    };
+    // capture phase: Escape answers here and never reaches the dialog behind or the track list
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); answer(false); } };
+    document.addEventListener("keydown", onKey, true);
+    bg.onclick = (e) => {
+      const b = e.target.closest("[data-answer]");
+      if (b) answer(b.dataset.answer === "yes");
+      else if (e.target === bg) answer(false);
+    };
+  });
+}
 
 // ------------------------------------------------------------------ duplicates
 $("#btn-dupes").onclick = () => {
@@ -1104,6 +1416,11 @@ $("#btn-dupes").onclick = () => {
       <div class="row-opts"><button class="btn small ghost" id="dp-all">All</button><button class="btn small ghost" id="dp-none">None</button></div>
     </div>
     <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="dp-go">Scan</button></div>`);
+  // Liked Music is never edited, so it only matters as the other side of an "across" check.
+  $$("input[name=scope]").forEach((r) => (r.onchange = () => {
+    const liked = $("#dp-list input[value=LM]");
+    if (liked) liked.checked = $("input[name=scope]:checked").value === "across";
+  }));
   $("#dp-all").onclick = () => $$("#dp-list input").forEach((x) => (x.checked = true));
   $("#dp-none").onclick = () => $$("#dp-list input").forEach((x) => (x.checked = false));
   $("#dp-go").onclick = guard(async () => {
@@ -1112,11 +1429,14 @@ $("#btn-dupes").onclick = () => {
     const body = { playlists, scope: $("input[name=scope]:checked").value, fuzzy: $("#dp-fuzzy").checked, refresh: $("#dp-refresh").checked };
     closeModal();
     await submit(api("POST", "/api/dupes/scan", body));
-    toast("Scanning… results open when done");
+    scanToast = toast("Scanning… results open when done");
   });
 };
 
+let scanToast = null;  // removed when the results open, so it never lies over them
+
 function showDupesResult(res) {
+  if (scanToast) { scanToast.remove(); scanToast = null; }
   const groups = res.groups;
   const within = res.scope === "within";
   const vt = (t) => t === "MUSIC_VIDEO_TYPE_ATV" ? "album" : t === "MUSIC_VIDEO_TYPE_OMV" ? "video" : t === "MUSIC_VIDEO_TYPE_UGC" ? "upload" : "";
@@ -1130,14 +1450,14 @@ function showDupesResult(res) {
           <span title="${esc(o.title)}">${esc(o.title)}${o.available ? "" : ` <span class="badge">unavailable</span>`}</span>
           <span class="muted" title="${esc(o.album || o.artists)}">${esc(o.album || o.artists)}</span>
           <span class="muted small">${vt(o.videoType)}</span>
-          <span class="muted small">${o.duration ? fmtDur(o.duration) : ""}${oi === g.keep ? " ✓" : ""}</span>
+          <span class="muted small">${o.duration ? fmtDur(o.duration) : ""}${oi === g.keep ? ` <span class="keep-badge" title="Suggested copy to keep">keep</span>` : ""}</span>
         </label>`).join("")}
     </div>`).join("") : `<div class="pad muted">No duplicates found in ${res.scanned} playlists (${res.tracks} tracks). 🎉</div>`;
   openModal(`
     <div class="modal-head"><h2>${groups.length} duplicate group${groups.length === 1 ? "" : "s"}</h2><span class="muted small">${res.scanned} playlists · ${res.tracks} tracks · ${within ? "inside each playlist" : "across playlists"}</span><button class="icon-btn" data-close>✕</button></div>
     <div class="modal-body">
       ${groups.length ? `<div class="dg-filters">
-        <span class="muted small">Ticked rows get removed. ✓ marks the suggested keeper (available, album version, earliest).</span>
+        <span class="muted small">Ticked rows get removed. <span class="keep-badge">keep</span> marks the suggested copy to keep (available, album version, earliest).</span>
         <button class="btn small ghost" id="dr-suggest">Tick all but keeper</button>
         <button class="btn small ghost" id="dr-exact">Only “same video” groups</button>
         <button class="btn small ghost" id="dr-none">Untick all</button>
@@ -1147,7 +1467,12 @@ function showDupesResult(res) {
     <div class="modal-foot"><span class="grow muted small" id="dr-count"></span><button class="btn" data-close>Close</button>${groups.length ? `<button class="btn primary danger" id="dr-go">Remove ticked</button>` : ""}</div>`);
   if (!groups.length) return;
   const boxes = () => $$("#modal input[type=checkbox][data-g]");
-  const count = () => { const n = boxes().filter((b) => b.checked).length; $("#dr-count").textContent = `${n} to remove`; $("#dr-go").disabled = !n; };
+  const count = () => {
+    boxes().forEach((b) => b.closest(".dg-row").classList.toggle("remove", b.checked));
+    const n = boxes().filter((b) => b.checked).length;
+    $("#dr-count").textContent = `${n} to remove`;
+    $("#dr-go").disabled = !n;
+  };
   count();
   $("#modal").addEventListener("change", count);
   $("#dr-suggest").onclick = () => { boxes().forEach((b) => { if (!b.disabled) b.checked = +b.dataset.o !== groups[+b.dataset.g].keep; }); count(); };
@@ -1164,49 +1489,69 @@ function showDupesResult(res) {
     // never remove every copy in a group by accident
     for (const [gi, g] of groups.entries()) {
       const ticked = boxes().filter((b) => +b.dataset.g === gi && b.checked).length;
-      if (ticked === g.items.length && !confirm(`All copies of “${g.label}” are ticked — remove every copy?`)) return;
+      if (ticked === g.items.length && !await askConfirm({ title: "Remove every copy?", text: `All copies of “${g.label}” are ticked, so none stays.`, ok: "Remove every copy", danger: true })) return;
     }
-    if (!confirm(`Remove ${n} track entr${n === 1 ? "y" : "ies"} from ${Object.keys(items).length} playlist(s)? Snapshots are saved first.`)) return;
+    if (!await askConfirm({ title: `Remove ${n} track entr${n === 1 ? "y" : "ies"} from ${Object.keys(items).length} playlist(s)?`, text: "Snapshots are saved first.", ok: "Remove", danger: true })) return;
     closeModal();
     await submit(api("POST", "/api/ops/remove", { items, label: `Remove ${n} duplicate(s)` }));
   });
 }
 
-// ------------------------------------------------------------------ snapshots / history / backup
-const showSnapshots = guard(async (onlyCurrent) => {
+// ------------------------------------------------------------------ history / backup
+function historyAction(op) {
+  if (op.undoneBy) return `<span class="muted small">Undone</span>`;
+  if (!op.undo) return `<span class="muted small" title="It took no snapshot, or its snapshot is no longer kept">—</span>`;
+  return `<button class="btn small" data-undo="${op.id}">Undo</button>`;
+}
+
+// Operations and the snapshots no operation names (a failed edit takes one too), newest first.
+// `onlyCurrent`: only what changed the open playlist; rating changes count for Liked Music.
+const showHistory = guard(async (onlyCurrent) => {
   const pid = onlyCurrent && S.current ? S.current.id : null;
-  const snaps = await api("GET", "/api/snapshots" + (pid ? `?playlist=${encodeURIComponent(pid)}` : ""));
+  const [ops, snaps] = await Promise.all([
+    api("GET", "/api/history"),
+    api("GET", "/api/snapshots" + (pid ? `?playlist=${encodeURIComponent(pid)}` : "")),
+  ]);
+  const shownOps = pid ? ops.filter((op) => op.playlists.includes(pid) || (pid === "LM" && op.undo?.type === "rate")) : ops;
+  const rows = [
+    ...shownOps.map((op) => ({ ts: op.ts, html: `
+      <div class="hist${op.undoneBy ? " undone" : ""}"><span class="muted">${esc(fmtTime(op.ts))}</span><span>${esc(op.summary)}</span>${historyAction(op)}</div>` })),
+    ...snaps.filter((s) => s.opId === null).map((s) => ({ ts: s.created_at, html: `
+      <div class="hist"><span class="muted">${esc(fmtTime(s.created_at))}</span>
+        <span>Snapshot${pid ? "" : ` of <b>${esc(s.title)}</b>`} <span class="muted">· ${esc(s.reason || "")} · ${s.n} tracks</span></span>
+        <button class="btn small" data-restore="${s.id}" data-title="${esc(s.title)}" data-time="${esc(fmtTime(s.created_at))}">Restore</button></div>` })),
+  ].sort((a, b) => b.ts - a.ts);
   openModal(`
-    <div class="modal-head"><h2>Snapshots${pid ? ` — ${esc(S.current.title)}` : ""}</h2><button class="icon-btn" data-close>✕</button></div>
+    <div class="modal-head"><h2>History${pid ? ` — ${esc(S.current.title)}` : ""}</h2><button class="icon-btn" data-close>✕</button></div>
     <div class="modal-body">
-      <p class="muted small" style="margin-top:0">A snapshot of the playlist is saved before every change (last 40 per playlist). Restoring puts tracks, and their order, back exactly as they were; the current state is snapshotted first, so restoring is itself undoable.</p>
-      ${snaps.length ? snaps.map((s) => `
-        <div class="snap"><span>${esc(fmtTime(s.created_at))}</span><span title="${esc(s.title)}">${pid ? "" : `<b>${esc(s.title)}</b> · `}<span class="muted">${esc(s.reason || "")}</span></span><span class="muted">${s.n} tracks</span>
-        <button class="btn small" data-restore="${s.id}" data-title="${esc(s.title)}" data-time="${esc(fmtTime(s.created_at))}">Restore</button></div>`).join("") : `<div class="muted pad">No snapshots yet — they appear after your first change.</div>`}
+      <p class="muted small" style="margin-top:0">Every change saves a snapshot of the playlists it touches first (last 40 per playlist). Undo puts them back as they were just before it, and is itself undoable.</p>
+      ${rows.length ? rows.map((r) => r.html).join("") : `<div class="muted pad">Nothing yet — your changes appear here.</div>`}
     </div>
-    <div class="modal-foot">${pid ? `<button class="btn ghost" id="snap-all">Show all playlists</button><span class="grow"></span>` : ""}<button class="btn" data-close>Close</button></div>`);
-  if ($("#snap-all")) $("#snap-all").onclick = () => showSnapshots(false);
+    <div class="modal-foot">${pid ? `<button class="btn ghost" id="hist-all">Show all playlists</button><span class="grow"></span>` : ""}<button class="btn" data-close>Close</button></div>`);
+  if ($("#hist-all")) $("#hist-all").onclick = () => showHistory(false);
   $("#modal").addEventListener("click", guard(async (e) => {
-    const b = e.target.closest("[data-restore]");
-    if (!b) return;
-    if (!confirm(`Restore “${b.dataset.title}” to how it was at ${b.dataset.time}?`)) return;
-    closeModal();
-    await submit(api("POST", `/api/snapshots/${b.dataset.restore}/restore`));
+    const undo = e.target.closest("[data-undo]");
+    const restore = e.target.closest("[data-restore]");
+    if (undo) {
+      const op = ops.find((o) => o.id === Number(undo.dataset.undo));
+      const text = op.undo.type === "rate"
+        ? `The tracks go back to ${op.undo.rating === "LIKE" ? "liked" : "not liked"}.`
+        : "Its playlists go back to how they were just before it, so later changes to them are rolled back too. Their current state is snapshotted first.";
+      if (!await askConfirm({ title: `Undo: ${op.summary}?`, text, ok: "Undo" })) return;
+      closeModal();
+      await undoOp(op.id, op.undo.type === "rate");
+    } else if (restore) {
+      if (!await askConfirm({ title: `Restore “${restore.dataset.title}”?`, text: `It goes back to how it was at ${restore.dataset.time}. Its current state is snapshotted first.`, ok: "Restore" })) return;
+      closeModal();
+      await submit(api("POST", `/api/snapshots/${restore.dataset.restore}/restore`));
+    }
   }));
 });
-$("#btn-snaps").onclick = () => showSnapshots(false);
-$("#pl-snaps").onclick = () => showSnapshots(true);
-
-$("#btn-history").onclick = guard(async () => {
-  const h = await api("GET", "/api/history");
-  openModal(`
-    <div class="modal-head"><h2>History</h2><button class="icon-btn" data-close>✕</button></div>
-    <div class="modal-body">${h.length ? h.map((x) => `<div class="hist"><span class="muted">${esc(fmtTime(x.ts))}</span><span>${esc(x.summary)}</span></div>`).join("") : `<div class="muted pad">Nothing yet.</div>`}</div>
-    <div class="modal-foot"><button class="btn" data-close>Close</button></div>`);
-});
+$("#btn-history").onclick = () => showHistory(false);
+$("#pl-history").onclick = () => showHistory(true);
 
 $("#btn-backup").onclick = guard(async () => {
-  if (!confirm("Export every playlist (fresh from YouTube Music) to a JSON file? It's also saved in the data folder.")) return;
+  if (!await askConfirm({ title: "Export every playlist?", text: "Every playlist is read fresh from YouTube Music into a JSON file, which is also saved in the data folder.", ok: "Export" })) return;
   await submit(api("POST", "/api/backup"));
 });
 
@@ -1217,15 +1562,16 @@ $("#find").addEventListener("input", (e) => {
   const q = e.target.value.trim();
   if (q.length < 2) { $("#find-results").hidden = true; return; }
   findTimer = setTimeout(guard(async () => {
-    const res = await api("GET", `/api/find?q=${encodeURIComponent(q)}`);
+    const { songs, unloaded } = await api("GET", `/api/find?q=${encodeURIComponent(q)}`);
     const box = $("#find-results");
     box.hidden = false;
-    box.innerHTML = (res.length ? res.slice(0, 80).map((r) => `
-      <div class="find-row" data-pl="${esc(r.playlist)}" data-key="${esc(r.setVideoId || "idx:" + r.pos)}">
-        <div>${esc(r.title)} <span class="muted">— ${esc(r.artists)}</span></div>
-        <div class="pl">${esc(r.playlistTitle)} · #${r.pos + 1}</div>
+    // one row per song; each playlist entry of it is a link that opens the playlist at that track
+    box.innerHTML = (songs.length ? songs.map((s) => `
+      <div class="find-song">
+        <div>${esc(s.title)} <span class="muted">— ${esc(s.artists)}</span></div>
+        <div class="find-places">${s.places.map((p) => `<button class="find-row link-btn" data-pl="${esc(p.playlist)}" data-key="${esc(p.setVideoId || "idx:" + p.pos)}">${esc(p.playlistTitle)} #${p.pos + 1}</button>`).join("")}</div>
       </div>`).join("") : `<div class="pad muted small">No match in loaded playlists.</div>`) +
-      `<div class="pad muted small">Searches playlists loaded so far. “Duplicates” or “Backup” loads all of them.</div>`;
+      (unloaded ? `<div class="pad muted small">${unloaded} playlist${unloaded === 1 ? " is" : "s are"} not loaded yet, so not searched. “Duplicates” or “Backup” loads all of them.</div>` : "");
   }), 200);
 });
 $("#find-results").addEventListener("click", guard(async (e) => {

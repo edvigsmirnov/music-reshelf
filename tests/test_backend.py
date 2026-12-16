@@ -63,6 +63,26 @@ def test_track_normalisation():
     assert track_from_ytm({"videoId": "v", "title": "x", "album": None, "artists": None}).album == ""
 
 
+@pytest.mark.parametrize("item, status", [({"likeStatus": "LIKE"}, "LIKE"), ({"likeStatus": "INDIFFERENT"}, "INDIFFERENT"),
+                                          ({}, ""), ({"likeStatus": None}, "")])
+def test_track_like_status_is_read_from_entry_and_empty_when_missing(item, status):
+    assert track_from_ytm({"videoId": "v", "title": "x", **item}).likeStatus == status
+
+
+@pytest.mark.parametrize("rating, endpoint", [("LIKE", "like/like"), ("INDIFFERENT", "like/removelike")])
+def test_rate_sends_video_to_like_endpoint_of_rating(backend, monkeypatch, rating, endpoint):
+    sent = []
+    monkeypatch.setattr(backend.yt, "_send_request", lambda ep, body, *a, **k: sent.append((ep, body)) or {})
+    backend.rate("v1", rating)
+    assert sent == [(endpoint, {"target": {"videoId": "v1"}})]
+
+
+def test_rate_with_unknown_rating_is_an_error(backend, monkeypatch):
+    monkeypatch.setattr(backend.yt, "_send_request", lambda *a, **k: {})
+    with pytest.raises(BackendError, match="Invalid rating"):
+        backend.rate("v1", "LOVE")
+
+
 def test_get_playlist_owned_flags(backend, monkeypatch):
     monkeypatch.setattr(backend.yt, "get_playlist", lambda pid, limit=None: {
         "title": "Mine", "owned": True,

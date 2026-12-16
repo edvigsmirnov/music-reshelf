@@ -15,7 +15,8 @@ step. Features, edit safety rules and file layout are in [README.md](README.md).
 - Demo mode (`ytmo --demo`) runs against `ytmo/fake.py`, an in-memory library; its cache is `demo.db` in the data
   directory. `.claude/launch.json` defines `ytmo-demo`: source code, port 8766, data directory in the session
   scratchpad. Use it with `preview_start` to verify changes like a user.
-- In the browser pane, sort and other confirm dialogs block: set `window.confirm = () => true` before triggering them.
+- Confirm questions are the app's own dialog (`askConfirm` in `app.js`, over any open dialog); in the browser pane
+  answer them by clicking `#confirm-bg [data-answer=yes]` or `[data-answer=no]`.
 
 ## Tests
 
@@ -28,8 +29,7 @@ step. Features, edit safety rules and file layout are in [README.md](README.md).
 ## Code facts and pitfalls
 
 - Every edit goes through `Library` in `service.py`: fresh read, snapshot, paced writes, read back and verify. New
-  operations follow the same pattern and run as jobs on the single worker in `jobs.py`.
-- `store.py` creates tables with `CREATE TABLE IF NOT EXISTS`, which never changes an existing table. A column added
+  operations follow the same pattern and run as jobs on the single worker in `jobs.py`.- `store.py` creates tables with `CREATE TABLE IF NOT EXISTS`, which never changes an existing table. A column added
   to an existing table also goes into `ADDED_COLUMNS`, which adds it to older `cache.db` files on start; rows saved
   before have it as NULL.
 - Browsing reads come from the SQLite cache. `openPlaylist` in `app.js` shows the cached copy, then refetches with

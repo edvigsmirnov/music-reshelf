@@ -160,6 +160,14 @@ class Store:
         r = self._q("SELECT fetched_at FROM playlists WHERE id=?", (pid,))
         return r[0][0] if r else None
 
+    def set_like_status(self, video_ids: list[str], status: str) -> None:
+        """Sets `likeStatus` of the given videos in every cached playlist."""
+        if not video_ids:
+            return
+        marks = ",".join("?" * len(video_ids))
+        self._q(f"UPDATE tracks SET data=json_set(data, '$.likeStatus', ?) "
+                f"WHERE json_extract(data, '$.videoId') IN ({marks})", (status, *video_ids))
+
     def forget_playlist(self, pid: str) -> None:
         self._tx(lambda db: (db.execute("DELETE FROM tracks WHERE playlist_id=?", (pid,)),
                              db.execute("UPDATE playlists SET fetched_at=NULL WHERE id=?", (pid,))))
@@ -213,8 +221,14 @@ class Store:
         return self._tx(tx)
 
     def snapshots(self, pid: str | None = None) -> list[dict[str, Any]]:
-        sql = ("SELECT id,playlist_id,title,created_at,reason,json_array_length(tracks) AS n FROM snapshots "
-               + ("WHERE playlist_id=? " if pid else "") + "ORDER BY id DESC LIMIT 300")
+        """Newest snapshots first, of one playlist when `pid` is given. `opId` is the logged operation that took
+        the snapshot before its change, or None for a snapshot no logged operation names (a failed edit)."""
+        sql = ("SELECT s.id,s.playlist_id,s.title,s.created_at,s.reason,json_array_length(s.tracks) AS n,"
+               " taken.op_id AS opId FROM snapshots s LEFT JOIN"
+               " (SELECT json_extract(j.value,'$.snapshot') AS snapshot_id, MIN(oplog.id) AS op_id"
+               "  FROM oplog, json_each(oplog.detail,'$.snapshots') j GROUP BY snapshot_id) taken"
+               " ON taken.snapshot_id = s.id "
+               + ("WHERE s.playlist_id=? " if pid else "") + "ORDER BY s.id DESC LIMIT 300")
         return [dict(r) for r in self._q(sql, (pid,) if pid else ())]
 
     def get_snapshot(self, sid: int) -> tuple[str, list[Track]]:
@@ -225,10 +239,54 @@ class Store:
 
     # ------------------------------------------------------------ oplog
 
-    def log(self, kind: str, summary: str, status: str, detail: dict[str, Any] | None = None) -> None:
-        self._q("INSERT INTO oplog(ts,kind,summary,status,detail) VALUES(?,?,?,?,?)",
-                (time.time(), kind, summary, status, json.dumps(detail or {})))
+    def log(self, kind: str, summary: str, status: str, detail: dict[str, Any] | None = None) -> int:
+        """Records a finished operation and returns its id. `detail` keys read back by `history`:
+        `snapshots` ([{"playlist", "snapshot"}] taken before the change), `videoIds` with `rating` (a rating
+        change), `undoes` (id of the operation this one undid)."""
+        def tx(db: sqlite3.Connection) -> int:
+            cur = db.execute("INSERT INTO oplog(ts,kind,summary,status,detail) VALUES(?,?,?,?,?)",
+                             (time.time(), kind, summary, status, json.dumps(detail or {})))
+            return int(cur.lastrowid)
+        return self._tx(tx)
 
     def history(self, limit: int = 200) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._q(
-            "SELECT id,ts,kind,summary,status FROM oplog ORDER BY id DESC LIMIT ?", (limit,))]
+        """Newest operations first, each with `playlists`, `undo` and `undoneBy`.
+
+        `playlists` lists the ids of the playlists it changed (empty for a rating change). `undo` is what reverses it, or None: {"type": "restore", "snapshots": [...]} when every snapshot it
+        took is still kept, else {"type": "rate", "rating": inverse rating, "videoIds": [...]}.
+        `undoneBy` is the id of the operation that undid it, or None."""
+        rows = self._q("SELECT id,ts,kind,summary,status,detail FROM oplog ORDER BY id DESC LIMIT ?", (limit,))
+        return self._with_undo(rows)
+
+    def op(self, op_id: int) -> dict[str, Any]:
+        """One operation as `history` gives it; KeyError when there is none."""
+        rows = self._q("SELECT id,ts,kind,summary,status,detail FROM oplog WHERE id=?", (op_id,))
+        if not rows:
+            raise KeyError(op_id)
+        return self._with_undo(rows)[0]
+
+    def _with_undo(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        kept = {r["id"] for r in self._q("SELECT id FROM snapshots")}
+        undone_by = {r["undoes"]: r["id"] for r in self._q(
+            "SELECT id, json_extract(detail, '$.undoes') AS undoes FROM oplog WHERE undoes IS NOT NULL")}
+        out = []
+        for r in rows:
+            entry = {k: r[k] for k in ("id", "ts", "kind", "summary", "status")}
+            detail = json.loads(r["detail"] or "{}")
+            playlists = [s["playlist"] for s in detail.get("snapshots") or []]
+            out.append({**entry, "playlists": playlists, "undo": undo_of(detail, kept),
+                        "undoneBy": undone_by.get(r["id"])})
+        return out
+
+
+def undo_of(detail: dict[str, Any], kept_snapshots: set[int]) -> dict[str, Any] | None:
+    """What reverses an operation with this oplog `detail`, or None (see `Store.history`)."""
+    snaps = detail.get("snapshots") or []
+    if snaps:
+        if all(s["snapshot"] in kept_snapshots for s in snaps):
+            return {"type": "restore", "snapshots": snaps}
+        return None
+    if detail.get("videoIds") and detail.get("rating") in ("LIKE", "INDIFFERENT"):
+        inverse = "INDIFFERENT" if detail["rating"] == "LIKE" else "LIKE"
+        return {"type": "rate", "rating": inverse, "videoIds": detail["videoIds"]}
+    return None

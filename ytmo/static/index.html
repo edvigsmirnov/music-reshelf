@@ -10,17 +10,17 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="logo">▶</span> ytmo <span class="ver" id="ver"></span><span class="demo-badge" id="demo-badge" hidden>DEMO</span></div>
+  <div class="brand" id="brand"><span class="logo">▶</span> ytmo <span class="demo-badge" id="demo-badge" hidden>DEMO</span></div>
   <div class="find">
     <input id="find" type="search" placeholder="Find a song in your loaded playlists…" autocomplete="off">
     <div class="find-results" id="find-results" hidden></div>
   </div>
   <nav class="top-actions">
     <button class="btn ghost" id="btn-dupes" title="Find duplicate songs">Duplicates</button>
-    <button class="btn ghost" id="btn-snaps" title="Snapshots taken before every change">Snapshots</button>
-    <button class="btn ghost" id="btn-history">History</button>
+    <button class="btn ghost" id="btn-history" title="Every change, with Undo">History</button>
     <button class="btn ghost" id="btn-backup" title="Export all playlists to a JSON file">Backup</button>
-    <button class="btn ghost" id="btn-panel" title="Show/hide the Add music panel">Add music</button>
+    <span class="top-sep"></span>
+    <button class="btn ghost toggle" id="btn-panel" title="Show/hide the Add music panel" aria-pressed="true">Add music</button>
     <span class="account" id="account"></span>
   </nav>
 </header>
@@ -29,11 +29,12 @@
   <aside class="sidebar">
     <div class="side-head">
       <input id="pl-filter" type="search" placeholder="Filter playlists" autocomplete="off">
-      <button class="icon-btn" id="pl-refresh" title="Reload playlists and the open playlist from YouTube Music">↻</button>
+      <button class="icon-btn" id="pl-refresh" title="Reload the playlist list and the open playlist from YouTube Music">↻</button>
       <button class="icon-btn" id="pl-new" title="New playlist">＋</button>
     </div>
+    <label class="side-sort muted small">Sort <select id="pl-sort" title="Order of the playlist list; pinned playlists stay on top"></select></label>
     <ul class="pl-list" id="pl-list"></ul>
-    <div class="side-hint">Drag tracks onto a playlist to <b>move</b> them.<br>Hold <kbd>Ctrl</kbd>/<kbd>Alt</kbd> to <b>copy</b>.</div>
+    <div class="side-hint">Drag tracks onto a playlist to <b>move</b> them.<br>Hold <kbd>Ctrl</kbd>/<kbd>Alt</kbd> to <b>copy</b>.<br>Press <kbd>?</kbd> for all shortcuts.</div>
     <div class="resizer" data-resize="sidebar" title="Drag to resize · double-click to reset"></div>
   </aside>
 
@@ -50,7 +51,7 @@
           <div class="pl-meta" id="pl-meta"></div>
         </div>
         <div class="pl-actions">
-          <select id="sort-select" title="Reorder the playlist on YouTube Music">
+          <select id="sort-select" title="Preview a new order, then save it to YouTube Music">
             <option value="">Sort playlist…</option>
             <option value="artist">By artist → album → title</option>
             <option value="album">By album → artist → title</option>
@@ -62,27 +63,19 @@
             <option value="reverse">Reverse order</option>
             <option value="shuffle">Shuffle</option>
           </select>
-          <button class="btn ghost" id="pl-snaps">Snapshots</button>
+          <button class="btn ghost" id="pl-history" title="Changes to this playlist, with Undo">History</button>
           <a class="btn ghost" id="pl-open" target="_blank" rel="noopener">Open in YT Music ↗</a>
-          <button class="icon-btn" id="pl-reload" title="Reload from YouTube Music">↻</button>
+          <button class="btn ghost" id="pl-reload" title="Reload this playlist from YouTube Music">↻ Reload</button>
         </div>
       </div>
 
       <div class="toolbar">
         <input id="tr-filter" type="search" placeholder="Filter tracks (title, artist, album)" autocomplete="off">
-        <div class="viewsort" id="viewsort" hidden>
+        <button class="btn small ghost toggle" id="btn-compact" title="Compact rows: more tracks on screen" aria-pressed="false">☰ Compact</button>
+        <div class="viewsort" id="viewsort" hidden title="Only shown here until saved; dragging rows is off meanwhile">
           <span id="viewsort-label"></span>
-          <button class="btn small" id="viewsort-apply">Save this order to playlist</button>
-          <button class="btn small ghost" id="viewsort-clear">Back to playlist order</button>
-        </div>
-        <div class="selbar" id="selbar" hidden>
-          <span id="sel-count"></span>
-          <button class="btn small" id="sel-move">Move to…</button>
-          <button class="btn small" id="sel-copy">Copy to…</button>
-          <button class="btn small" id="sel-top" title="Move selection to the top">⤒ Top</button>
-          <button class="btn small" id="sel-bottom" title="Move selection to the bottom">⤓ Bottom</button>
-          <button class="btn small danger" id="sel-remove">Remove</button>
-          <button class="btn small ghost" id="sel-clear">Clear</button>
+          <button class="btn small primary" id="viewsort-apply">Save order</button>
+          <button class="btn small ghost" id="viewsort-clear">Cancel</button>
         </div>
       </div>
 
@@ -95,6 +88,8 @@
               <th class="c-title sortable" data-k="title">Title</th>
               <th class="c-artist sortable" data-k="artist">Artist</th>
               <th class="c-album sortable" data-k="album">Album</th>
+              <th class="c-year sortable" data-k="year" title="Release year of the album. Sorted: albums, then EPs, then singles within a year, each album in its track order">Year</th>
+              <th class="c-like" title="Liked"></th>
               <th class="c-dur sortable" data-k="duration">Time</th>
             </tr>
           </thead>
@@ -102,10 +97,22 @@
         </table>
         <div class="drop-end" id="drop-end">Drop here to place at the end</div>
       </div>
+
+      <div class="selbar" id="selbar" hidden>
+        <span id="sel-count"></span>
+        <button class="btn small" id="sel-move">Move to…</button>
+        <button class="btn small" id="sel-copy">Copy to…</button>
+        <button class="btn small" id="sel-top" title="Move selection to the top">⤒ Top</button>
+        <button class="btn small" id="sel-bottom" title="Move selection to the bottom">⤓ Bottom</button>
+        <button class="btn small" id="sel-like" title="Like on YouTube Music: adds to the top of Liked Music">♥ Like</button>
+        <button class="btn small" id="sel-unlike" title="Remove the like: takes them out of Liked Music">Unlike</button>
+        <button class="btn small danger" id="sel-remove">Remove</button>
+        <button class="btn small ghost" id="sel-clear">Clear</button>
+      </div>
     </section>
   </main>
 
-  <aside class="panel" id="panel">
+  <aside class="panel ro-target" id="panel">
     <div class="resizer" data-resize="panel" title="Drag to resize · double-click to reset"></div>
     <div class="panel-head">
       <div class="tabs">
@@ -125,6 +132,7 @@
           <option value="after-sel">after the selected track</option>
         </select>
       </label>
+      <div class="panel-note" id="panel-note">Open one of your playlists to add music to it.</div>
     </div>
     <div class="results" id="results">
       <div class="muted pad">Search for songs, albums or artists, then drag them into the playlist at the exact spot, or use <b>＋</b>.</div>
@@ -139,6 +147,7 @@
 <div class="modal-bg" id="modal-bg" hidden>
   <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
 </div>
+<div class="modal-bg confirm-bg" id="confirm-bg" hidden></div>
 
 <div class="auth" id="auth" hidden>
   <div class="auth-card">

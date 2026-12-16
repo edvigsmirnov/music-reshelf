@@ -46,6 +46,7 @@ class FakeBackend:
         self.playlists: dict[str, dict[str, Any]] = {}  # id -> {title, owned, entries:[(vid,setId)]}
         self.order: list[str] = []
         self.artists: dict[str, str] = {}  # channel id -> artist name
+        self.disliked: set[str] = set()     # liked videos are the entries of Liked Music ("LM")
         if populate:
             self._build_catalog(songs_per_album)
             self._build_library()
@@ -167,10 +168,12 @@ class FakeBackend:
         with self._lock:
             self._tick("get_playlist")
             pl = self._pl(playlist_id)
+            liked = {v for v, _ in self.playlists.get("LM", {}).get("entries", [])}
             tracks = []
             for vid, sid in pl["entries"]:
                 t = Track.from_dict(self.catalog[vid].to_dict())
                 t.setVideoId = sid
+                t.likeStatus = "LIKE" if vid in liked else "DISLIKE" if vid in self.disliked else "INDIFFERENT"
                 tracks.append(t)
             return Playlist(id=playlist_id, title=pl["title"], owned=pl["owned"], tracks=tracks)
 
@@ -251,3 +254,19 @@ class FakeBackend:
             releases = [Release(browseId=a.browseId, title=a.title, releaseType=a.releaseType, year=a.year)
                         for a in self.albums.values() if a.artists == name]
             return Artist(browseId=channel_id, name=name, thumb="", releases=releases)
+
+    def rate(self, video_id: str, rating: str) -> None:
+        """Liking puts the video at the top of Liked Music, as YouTube Music does; any other rating takes it out."""
+        with self._lock:
+            self._tick("rate")
+            if video_id not in self.catalog:
+                raise BackendError(f"400 unknown video {video_id}")
+            if rating not in ("LIKE", "DISLIKE", "INDIFFERENT"):
+                raise BackendError(f"Invalid rating {rating}")
+            liked = self._pl("LM")["entries"]
+            liked[:] =[e for e in liked if e[0] != video_id]
+            self.disliked.discard(video_id)
+            if rating == "LIKE":
+                liked.insert(0, (video_id, ""))
+            elif rating == "DISLIKE":
+                self.disliked.add(video_id)

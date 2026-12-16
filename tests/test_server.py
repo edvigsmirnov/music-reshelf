@@ -79,6 +79,31 @@ def test_artist_discography_flow(client):
     assert all(t["songKey"].startswith("portishead|") for t in album["tracks"])
 
 
+def test_unlike_through_api_marks_track_and_reports_liked_music_touched(client):
+    liked = api(client, "GET", "/api/playlists/LM").json()["tracks"]
+    assert liked and liked[0]["likeStatus"] == "LIKE"
+    vid = liked[0]["videoId"]
+
+    j = wait(client, api(client, "POST", "/api/ops/rate", json={"videoIds": [vid], "rating": "INDIFFERENT"}).json())
+
+    assert j["status"] == "done", j
+    assert "LM" in j["touched"]
+    assert vid not in [t["videoId"] for t in api(client, "GET", "/api/playlists/LM").json()["tracks"]]
+
+
+def test_find_endpoint_returns_songs_of_opened_playlist_and_unloaded_count(client):
+    listed = api(client, "GET", "/api/playlists").json()
+    liked = api(client, "GET", "/api/playlists/LM").json()["tracks"]
+    assert liked, "demo Liked Music is empty"
+    title = liked[0]["title"]
+
+    result = api(client, "GET", "/api/find", params={"q": title}).json()
+
+    assert result["unloaded"] == len(listed) - 1
+    song = next(s for s in result["songs"] if s["songKey"] == liked[0]["songKey"])
+    assert {"playlist": "LM", "pos": 0, "videoId": liked[0]["videoId"]}.items() <= song["places"][0].items()
+
+
 def test_dupes_and_backup(client):
     j = wait(client, api(client, "POST", "/api/dupes/scan", json={"scope": "within"}).json())
     assert j["status"] == "done" and j["result"]["groups"]
@@ -97,3 +122,25 @@ def test_errors_are_readable(client):
     assert r.status_code == 400 and "unknown sort key" in r.json()["error"]
     j = wait(client, api(client, "POST", "/api/ops/sort", json={"playlist": "LM", "key": "title"}).json())
     assert j["status"] == "failed" and "not editable" in j["error"]
+
+
+def test_undo_endpoint_reverses_remove_and_history_names_the_undo(client):
+    pls = api(client, "GET", "/api/playlists").json()
+    pid = next(p["id"] for p in pls if p["id"] != "LM" and "Someone" not in p["title"])
+    before = [t["videoId"] for t in api(client, "GET", f"/api/playlists/{pid}").json()["tracks"]]
+    first = api(client, "GET", f"/api/playlists/{pid}").json()["tracks"][0]["setVideoId"]
+    j = wait(client, api(client, "POST", "/api/ops/remove", json={"items": {pid: [first]}}).json())
+    assert j["status"] == "done" and j["snapshots"][0]["playlist"] == pid, j
+
+    u = wait(client, api(client, "POST", f"/api/history/{j['opId']}/undo").json())
+
+    assert u["status"] == "done", u
+    after = [t["videoId"] for t in api(client, "GET", f"/api/playlists/{pid}").json()["tracks"]]
+    assert after == before
+    entry = next(e for e in api(client, "GET", "/api/history").json() if e["id"] == j["opId"])
+    assert entry["undoneBy"] == u["opId"]
+    assert api(client, "POST", f"/api/history/{j['opId']}/undo").status_code == 400
+
+
+def test_undo_endpoint_answers_404_for_unknown_operation(client):
+    assert api(client, "POST", "/api/history/987654/undo").status_code == 404

@@ -51,6 +51,7 @@ class Track:
     videoType: str = ""          # MUSIC_VIDEO_TYPE_ATV (album track), _OMV (official video), _UGC ...
     thumb: str = ""
     setVideoId: str = ""         # unique per playlist entry; empty for read-only playlists
+    likeStatus: str = ""         # LIKE, DISLIKE or INDIFFERENT; empty when unknown (search results, older cache rows)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -134,6 +135,7 @@ class Backend(Protocol):
     def search(self, query: str, kind: str) -> list[dict[str, Any]]: ...
     def get_album(self, browse_id: str) -> Album: ...
     def get_artist(self, channel_id: str) -> Artist: ...
+    def rate(self, video_id: str, rating: str) -> None: ...
 
 
 # ---------------------------------------------------------------- normalisation
@@ -178,6 +180,7 @@ def track_from_ytm(item: dict[str, Any]) -> Track | None:
         videoType=item.get("videoType") or "",
         thumb=_thumb(item),
         setVideoId=item.get("setVideoId") or "",
+        likeStatus=item.get("likeStatus") or "",
     )
 
 
@@ -418,6 +421,11 @@ class YTMBackend:
                           moveItem=(set_video_id, successor_set_video_id), write=True)
         if not self._ok(resp):
             raise BackendError(f"Move rejected: {str(resp)[:300]}")
+
+    def rate(self, video_id: str, rating: str) -> None:
+        """Sets the thumbs-up state of a video: LIKE, DISLIKE or INDIFFERENT (removes the rating).
+        The response is not checked; callers verify by reading Liked Music back."""
+        self._call(self.yt.rate_song, video_id, rating, write=True)
 
 
 def _uncmd(text: str) -> str:

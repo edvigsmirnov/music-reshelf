@@ -7,10 +7,13 @@ A local web app for managing YouTube Music playlists without the pain:
 - **Artist discographies**: the Artists tab opens an artist's albums, EPs and singles, filtered by type, sorted by year (newest or oldest first; within a year albums, then EPs, then singles), compact or with every release's tracks unfolded. Add or drag a whole release or single tracks. Discographies and albums are cached; ↻ reloads a discography, which also happens on its own after a day.
 - **See what a playlist lacks**: tracks in the panel show ✓ when that exact track is in the open playlist and "other version" when another recording of the song is. Each release shows how many of its songs the playlist has and adds the missing ones in one click; "Add all missing" fills in the whole shown discography, one version per song, preferring album versions over EP and single ones. Counts update after every add.
 - **Drag to reorder** within a playlist, or send the selection to the top or bottom.
-- **Sort for real**: by artist, album, title, duration or release year, reverse, or shuffle. Release-year order suits discography playlists: years oldest or newest first; within a year albums, then EPs, then singles; each album in its own track order. YouTube Music gives only the year, not the full date. Album years are looked up once and cached. You can also click a column header to preview an order, then "Save this order to playlist".
+- **Like and unlike in bulk**: select tracks in any playlist, Liked Music included, and like or unlike them. Liked tracks show ♥; liked ones go to the top of Liked Music and unliked ones leave it.
+  Clicking a row's heart likes or unlikes that one track; a spinner shows on the heart and on Liked Music in the
+  sidebar until the change is read back.
+- **Sort for real**: by artist, album, title, duration or release year, reverse, or shuffle. Release-year order suits discography playlists: years oldest or newest first; within a year albums, then EPs, then singles; each album in its own track order. YouTube Music gives only the year, not the full date. Album years are looked up once and cached. The playlist's Year column fills in on its own: albums not looked up yet are read one at a time in the background. You can also click a column header to preview an order, then "Save this order to playlist".
 - **Find duplicates**: inside each playlist or across playlists. Catches exact duplicates (same video) and the same song in a different version: album track vs. music video, "- Remastered 2011", "(feat. …)", "[HD]". "(Live)", "(Acoustic)" and "(Remix)" count as different songs. A keeper is suggested for each group (available, album version, earliest).
 - **Find in library**: search box at the top; shows which playlists a song is in.
-- **Snapshots and undo**: every change saves a snapshot of the playlist first. "Restore" puts back the tracks and their order, including removed ones.
+- **History and undo**: every change saves a snapshot of the playlist first. Undo, on the result message or in *History*, puts back the tracks and their order, including removed ones; a like or unlike is undone by the opposite rating.
 - **Backup**: exports every playlist to JSON.
 
 Everything runs on your computer. The server only listens on 127.0.0.1, and your credentials are stored in `~/.ytmo/browser.json`.
@@ -52,7 +55,7 @@ Other details:
 - **Moves are copy, then remove.** Tracks are removed from the source only once they are confirmed in the target. If adding fails, the source is untouched.
 - **Duplicates are skipped by default.** YouTube Music rejects a whole batch if one song is already in the playlist, so ytmo filters those out first and reports "N already there". Tick *allow duplicates* to override.
 - **Minimal reordering.** YouTube only supports "move track X before track Y", one per request. ytmo keeps the longest run of tracks already in the right order and moves only the rest. Sorting an almost-sorted playlist takes a handful of requests; fully re-sorting 1,000 random tracks takes about 950 (around 6 minutes). Jobs show progress and an ETA, and can be cancelled between steps without losing tracks.
-- **Read-only playlists**: Liked Music and other people's playlists can be copied from but are never edited.
+- **Read-only playlists**: Liked Music and other people's playlists can be copied from but are never edited. Liked Music changes only through like and unlike.
 - **Edits run one at a time** on a single worker, so two operations can't interleave.
 
 ## Security
@@ -70,7 +73,7 @@ ytmo --port 8765 --home ~/.ytmo --no-browser --write-interval 0.35 -v
 
 - **"Unexpected response layout … ytmusicapi may need an update"**: YouTube changed something internally. Run `pip install -U ytmusicapi` (or `pipx upgrade ytmo` after bumping the pin).
 - **Sign-in screen appears again**: the cookie expired (you signed out in that browser). Paste fresh headers.
-- **A change looks wrong**: open *Snapshots* for that playlist and restore. Restoring is itself snapshotted, so it can be undone too.
+- **A change looks wrong**: open *History* in that playlist's toolbar and undo the change. An undo is itself snapshotted, so it can be undone too.
 
 ## Layout
 
