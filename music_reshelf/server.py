@@ -27,6 +27,7 @@ from .store import Store
 
 log = logging.getLogger("music_reshelf.server")
 STATIC = Path(__file__).parent / "static"
+HELPER = Path(__file__).parent / "helper"  # the browser helper extension, loaded unpacked from this folder
 
 
 class State:
@@ -84,8 +85,9 @@ def create_app(cfg: Config) -> FastAPI:
         return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.exception_handler(AuthError)
-    async def auth_err(_: Request, e: AuthError) -> JSONResponse:
-        st.auth_error = str(e)
+    async def auth_err(request: Request, e: AuthError) -> JSONResponse:
+        if not request.url.path.startswith("/api/auth"):  # a failed sign-in attempt keeps the stored sign-in state
+            st.auth_error = str(e)
         return JSONResponse({"error": str(e), "auth": True}, status_code=401)
 
     @app.exception_handler(BackendError)
@@ -117,11 +119,12 @@ def create_app(cfg: Config) -> FastAPI:
         if st.lib is None and (cfg.demo or cfg.auth_file.exists()):
             st.connect()  # e.g. we were offline at startup
         return {"authed": st.lib is not None, "account": st.account, "error": st.auth_error,
-                "demo": cfg.demo, "version": __version__, "home": str(cfg.home)}
+                "demo": cfg.demo, "version": __version__, "home": str(cfg.home), "helper": str(HELPER)}
 
     def replace_credentials(write: Callable[[], None]) -> dict[str, Any]:
         """Run `write` (which rewrites browser.json) and connect with the result. When that fails, the previous
-        credentials are put back and reconnected, so a failed account switch keeps the working sign-in."""
+        credentials are put back and reconnected, so a failed account switch keeps the working sign-in; with none
+        before, the rejected file is removed."""
         if cfg.demo:
             raise OpError("Demo mode - no sign-in needed")
         previous = cfg.auth_file.read_bytes() if cfg.auth_file.exists() else None
@@ -134,6 +137,9 @@ def create_app(cfg: Config) -> FastAPI:
             if previous is not None:
                 cfg.auth_file.write_bytes(previous)
                 st.connect()
+            else:
+                cfg.auth_file.unlink(missing_ok=True)
+                st.auth_error = ""  # shown to the caller below; signed out again, as before
             raise AuthError(str(e)) from e
         return status()
 
@@ -150,6 +156,10 @@ def create_app(cfg: Config) -> FastAPI:
                      authuser: int = Body(0)) -> dict[str, Any]:
         return replace_credentials(
             lambda: signin.sign_in_from_browser(cfg.auth_file, browser, profile, authuser))
+
+    @app.post("/api/auth/cookie")
+    def auth_cookie(cookie: str = Body(...), authuser: int = Body(0)) -> dict[str, Any]:
+        return replace_credentials(lambda: signin.sign_in_with_cookie(cfg.auth_file, cookie, authuser))
 
     # ---------------------------------------------------------------- reads
 

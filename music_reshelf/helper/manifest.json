@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Music ReShelf helper",
+  "short_name": "ReShelf helper",
+  "version": "1.0.0",
+  "description": "Hands your YouTube Music sign-in to the Music ReShelf app on this computer, after you allow it.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxjVd7j43mJo3FcqNL7Wkt/HPAXjtY43Z9Mz4h/GIlBCJRuaFGWXhZhSi66Vu0jX3VbCWStAyCrV9twFVFRQlFv6pCKrf32gh1sJ1LWrrSD3+Ks180VcuiUfX9RxlZac1XQuuJLO7t+lq4niFJYXF6fqCQVbqA9DLkl7cSL4MX5aIpN+f8BJF+YCWVVZJwbOAbjOyO/6yrYkZBbRMKSC4eW0kjJPjFbTq+OeOVxYUcHtXJNGDoRh44wtlTScvsN9Nfv/huvNwulhEX4hsrTLLVr6AEaWrkRseRAR/+K8eX+5LAa2lKinSKGOF0Ygb1SsBIUVQ2XCi4eelTPX16SFuxQIDAQAB",
+  "permissions": ["cookies"],
+  "host_permissions": ["https://*.youtube.com/*"],
+  "externally_connectable": {
+    "matches": ["http://localhost/*", "http://127.0.0.1/*"]
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Music ReShelf helper: start sign-in from the Music ReShelf app",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

@@ -336,6 +336,10 @@ body:has(.modal-bg:not([hidden])) .toasts { bottom: auto; top: 22px; }
 .auth-row select { min-width: 180px; }
 a.btn { display: inline-block; text-decoration: none; }
 .auth-note { color: var(--warn); margin: 6px 0 0; }
+.auth-tip { background: var(--bg3); border-radius: 8px; padding: 10px 12px; margin: 4px 0 12px; line-height: 1.6; }
+.auth-tip p { margin: 0 0 6px; }
+.auth-tip ol { margin: 0; padding-left: 20px; }
+.auth-tip code { overflow-wrap: anywhere; }
 .auth-msg { color: var(--danger); background: var(--bg3); border-radius: 8px; padding: 10px 12px; margin: 4px 0 12px; }
 .auth-done { margin: 18px 0; }
 .auth-other { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 12px; }

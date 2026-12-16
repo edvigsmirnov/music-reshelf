@@ -28,7 +28,7 @@ music-reshelf = "music_reshelf.__main__:main"
 packages = ["music_reshelf"]
 
 [tool.setuptools.package-data]
-music_reshelf = ["static/*", "static/icons/*"]
+music_reshelf = ["static/*", "static/icons/*", "helper/*", "helper/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

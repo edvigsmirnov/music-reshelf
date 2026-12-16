@@ -21,6 +21,7 @@ log = logging.getLogger("music_reshelf.signin")
 ORIGIN = "https://music.youtube.com"
 YOUTUBE_DOMAINS = {"youtube.com", ".youtube.com", "music.youtube.com", ".music.youtube.com"}
 SAPISID_COOKIE = "__Secure-3PAPISID"
+MAX_COOKIE_LENGTH = 32_768  # browsers send at most a few kilobytes to one site
 
 CHROMIUM_BROWSERS = ("chrome", "edge", "brave", "chromium", "vivaldi", "opera")
 LABELS = {"firefox": "Firefox", "chrome": "Chrome", "edge": "Edge", "brave": "Brave", "chromium": "Chromium",
@@ -202,6 +203,24 @@ def headers_from_cookie(cookie: str, authuser: int = 0) -> str:
 
 def sign_in_from_browser(auth_file: Path, browser: str, profile: str | None = None, authuser: int = 0) -> None:
     """Write `auth_file` (browser.json) from the YouTube session of an installed browser."""
+    sign_in_with_cookie(auth_file, youtube_cookie(browser, profile), authuser)
+
+
+def sign_in_with_cookie(auth_file: Path, cookie: str, authuser: int = 0) -> None:
+    """Write `auth_file` (browser.json) from a music.youtube.com Cookie header, such as the helper extension sends.
+
+    Raises AuthError when the header is malformed (every `name=value` pair must hold cookie characters only, which
+    also keeps line breaks out of the stored headers) or has no YouTube session.
+    """
     if authuser < 0:
         raise AuthError("The account number must be 0 or more")
-    setup_browser_auth(auth_file, headers_from_cookie(youtube_cookie(browser, profile), authuser))
+    pairs = [p.strip() for p in cookie.split(";") if p.strip()]
+    if not pairs or len(cookie) > MAX_COOKIE_LENGTH or not all(_is_cookie_pair(p) for p in pairs):
+        raise AuthError("The YouTube cookie is malformed - sign in again")
+    setup_browser_auth(auth_file, headers_from_cookie("; ".join(pairs), authuser))
+
+
+
+def _is_cookie_pair(pair: str) -> bool:
+    name, sep, value = pair.partition("=")
+    return bool(sep) and _is_cookie_value(name) and "=" not in name and _is_cookie_value(value)

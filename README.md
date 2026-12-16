@@ -45,9 +45,15 @@ Music ReShelf uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browse
 
 Supported browsers: Firefox, Chrome, Edge, Brave, Chromium, Vivaldi, Opera, and Safari on macOS. Only the cookies sent to music.youtube.com are kept. Per system:
 
-- **Windows**: Chrome and Edge encrypt their cookies so that no other program can read them. Use Firefox, or paste headers (below).
+- **Windows**: Chrome and Edge encrypt their cookies so that no other program can read them. Use the browser helper (below), Firefox, or paste headers (below).
 - **macOS**: for Chrome-based browsers, macOS asks for access to "<Browser> Safe Storage" in the Keychain. Allow it.
 - **Linux**: Chrome-based browsers keep the cookie key in GNOME Keyring or KWallet, which must be unlocked (usually it is unlocked when you log in).
+
+### Browser helper
+
+The Music ReShelf helper is an extension for Chrome and Edge that hands your YouTube Music sign-in to the app, also where the browser keeps its cookies from other programs. With it installed, the sign-in screen shows **Use the Music ReShelf helper**: click it, check the address in the helper's window, and click **Allow**. Only pages on `localhost` can ask, and nothing is sent without your click. The helper reads only the youtube.com cookies, sends them only to the app page that asked, and stores nothing.
+
+The helper comes with the app and is not in the browser stores. When a sign-in from Chrome or Edge fails, the sign-in screen shows the helper's folder on your computer and how to add it: open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose that folder. The folder is `music_reshelf/helper` in the installed package (in this repository too); each GitHub release also attaches it as a zip, built with `python tools/build_extension.py`.
 
 **Other ways to sign in: paste request headers.** On the sign-in screen, open *Other ways to sign in*:
 
@@ -105,8 +111,10 @@ music_reshelf/store.py      SQLite cache, snapshots, history
 music_reshelf/jobs.py       single-worker job queue with progress and cancel
 music_reshelf/server.py     FastAPI + token/host guard
 music_reshelf/static/       UI (vanilla JS, no build step) and icons
+music_reshelf/helper/       Chrome and Edge helper extension (Manifest V3), loaded unpacked
 tests/                      pytest: planner, operations incl. failure and concurrency cases, HTTP API, ytmusicapi wrapper
-tools/                      move_experiment.py: checks YouTube's move semantics on a throwaway playlist
+tools/                      move_experiment.py: checks YouTube's move semantics on a throwaway playlist;
+                            build_extension.py: zip of the helper for GitHub releases
 ```
 
 ## License

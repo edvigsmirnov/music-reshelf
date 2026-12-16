@@ -64,5 +64,14 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
   values without an error, which `signin._is_cookie_value` drops. Never run a browser cookie read against the user's own
   browser without their OK, and only into a scratch `--home`. `.claude/launch.json` also defines
   `music-reshelf-signin`: real mode, port 8767, scratch data directory, for the sign-in screen.
+- `music_reshelf/helper/` is the Chrome and Edge helper (Manifest V3, no build step), shipped in the wheel and
+  loaded unpacked; it is in no browser store. `/api/status` gives its folder (`helper`) for the sign-in tip. App
+  pages on localhost reach it through `externally_connectable` by id (`HELPER_IDS` in `app.js`; the manifest `key`
+  fixes the id, so never remove it); it hands the music.youtube.com Cookie header over only after Allow in its own
+  window, and the page posts it to `/api/auth/cookie`. `tools/build_extension.py` zips it for GitHub releases.
+  Test it in the Chromium snap (`/snap/bin/chromium --headless=new --load-extension=...` with a
+  scratch `--user-data-dir`), never in the user's Chrome: the snap cannot read hidden folders (use
+  `~/snap/chromium/common/`), ignores signals from outside (close it with DevTools `Browser.close`), and may serve
+  DevTools on `[::1]` only.
 - The ytmusicapi version in the pipx venv is what the real backend uses; a "Unexpected response layout" error means
   YouTube changed something and ytmusicapi needs an update.

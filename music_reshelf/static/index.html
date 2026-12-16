@@ -171,9 +171,19 @@
         </li>
         <li>
           <button class="btn primary" id="auth-connect">I'm signed in — connect</button>
+          <button class="btn" id="auth-helper" hidden>Use the Music ReShelf helper</button>
         </li>
       </ol>
       <p class="auth-msg" id="auth-msg" hidden></p>
+      <div class="auth-tip small" id="auth-helper-tip" hidden>
+        <p>The Music ReShelf helper hands your sign-in over even when the browser keeps its cookies from other programs. It comes with the app. To add it to this browser:</p>
+        <ol>
+          <li>Open <code id="auth-ext-page">chrome://extensions</code> <button class="btn small" data-copy="#auth-ext-page">Copy</button> in a new tab.</li>
+          <li>Turn on <b>Developer mode</b>.</li>
+          <li>Click <b>Load unpacked</b> and choose this folder: <code id="auth-helper-dir"></code> <button class="btn small" data-copy="#auth-helper-dir">Copy</button></li>
+          <li>Reload this page, then use <b>Use the Music ReShelf helper</b> above.</li>
+        </ol>
+      </div>
     </div>
     <div class="auth-done" id="auth-done" hidden>
       <p>Connected as <b id="auth-account"></b>.</p>

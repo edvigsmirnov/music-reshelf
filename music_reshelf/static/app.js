@@ -104,10 +104,39 @@ function showAuth(err) {
   $("#auth-other").hidden = false;
   $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except requests to YouTube Music.";
   loadBrowsers().catch((e) => authMessage(e.message || String(e)));
+  findHelper().then((id) => {
+    signin.helper = id;
+    $("#auth-helper").hidden = !id;
+  });
 }
 
-// The sign-in in progress: browser and profile chosen, account index tried last, account name it gave.
-const signin = { browsers: [], browser: "", profile: null, authuser: 0, account: "" };
+// The sign-in in progress: browser and profile chosen, or the cookie the helper extension handed over; account
+// index tried last, account name it gave; id of the helper extension found in this browser, or "".
+const signin = { browsers: [], browser: "", profile: null, cookie: "", authuser: 0, account: "", helper: "" };
+
+// Extension id of the Music ReShelf helper, loaded unpacked; the manifest key fixes it in every install.
+const HELPER_IDS = ["dpcnnihhpicbifhadpffanmjhnlggiog"];
+
+// The helper's answer to `message`, or null when no helper with this id is installed.
+function askHelper(id, message) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(id, message, (reply) => resolve(chrome.runtime.lastError ? null : reply));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+// The id of the helper installed in this browser, or "". `chrome.runtime.sendMessage` exists on this page only
+// when an installed extension accepts messages from it.
+async function findHelper() {
+  if (!window.chrome?.runtime?.sendMessage) return "";
+  for (const id of HELPER_IDS) {
+    if ((await askHelper(id, { type: "ping" }))?.ok) return id;
+  }
+  return "";
+}
 
 // The browser this page runs in, as a browser id of /api/auth/browsers.
 function currentBrowserId() {
@@ -153,12 +182,16 @@ function showBrowserChoice() {
 }
 $("#auth-browser").onchange = showBrowserChoice;
 
-async function connectBrowser(authuser) {
-  const btn = authuser ? $("#auth-next-account") : $("#auth-connect");
+// Signs in with account index `authuser`, from the helper's cookie when there is one, else from the chosen browser.
+async function connectAccount(authuser) {
+  const btn = authuser ? $("#auth-next-account") : signin.cookie ? $("#auth-helper") : $("#auth-connect");
   btn.disabled = true;
   authMessage("");
+  $("#auth-helper-tip").hidden = true;
   try {
-    const st = await api("POST", "/api/auth/browser", { browser: signin.browser, profile: signin.profile, authuser });
+    const st = signin.cookie
+      ? await api("POST", "/api/auth/cookie", { cookie: signin.cookie, authuser })
+      : await api("POST", "/api/auth/browser", { browser: signin.browser, profile: signin.profile, authuser });
     const sameAsBefore = authuser > 0 && st.account === signin.account;
     signin.authuser = authuser;
     signin.account = st.account;
@@ -170,16 +203,58 @@ async function connectBrowser(authuser) {
   } catch (e) {
     const msg = e.message || String(e);
     if (authuser) toast(msg, true); else authMessage(msg);
+    if (!authuser && !signin.cookie) offerHelper();
   } finally { btn.disabled = false; }
 }
+
+// After a failed browser read: point Chrome and Edge users without the helper to it.
+function offerHelper() {
+  const pageBrowser = currentBrowserId();
+  if (signin.helper || !["chrome", "edge"].includes(pageBrowser) || signin.browser !== pageBrowser) return;
+  $("#auth-ext-page").textContent = `${pageBrowser}://extensions`;
+  $("#auth-helper-dir").textContent = S.status.helper;
+  $("#auth-helper-tip").hidden = false;
+}
+
+// Browser pages such as chrome://extensions cannot be opened from a link, so the tip offers to copy them.
+$("#auth-helper-tip").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-copy]");
+  if (!btn) return;
+  const text = $(btn.dataset.copy);
+  try {
+    await navigator.clipboard.writeText(text.textContent);
+    toast("Copied");
+  } catch {
+    getSelection().selectAllChildren(text);
+    toast("Selected: copy it with Ctrl+C (⌘C on a Mac)");
+  }
+});
 
 $("#auth-connect").onclick = () => {
   const profiles = $("#auth-profile");
   signin.browser = $("#auth-browser").value;
   signin.profile = profiles.hidden ? null : profiles.value || null;
-  connectBrowser(0);
+  signin.cookie = "";
+  connectAccount(0);
 };
-$("#auth-next-account").onclick = () => connectBrowser(signin.authuser + 1);
+$("#auth-helper").onclick = async () => {
+  const btn = $("#auth-helper");
+  btn.disabled = true;
+  authMessage("");
+  toast("Answer the Music ReShelf helper window to go on");
+  try {
+    const reply = await askHelper(signin.helper, { type: "getSignIn" });
+    if (!reply) throw new Error("The Music ReShelf helper did not answer. Reload this page and try again.");
+    if (!reply.ok) throw new Error(reply.error);
+    signin.cookie = reply.cookie;
+  } catch (e) {
+    authMessage(e.message || String(e));
+    btn.disabled = false;
+    return;
+  }
+  await connectAccount(0);
+};
+$("#auth-next-account").onclick = () => connectAccount(signin.authuser + 1);
 $("#auth-continue").onclick = guard(async () => {
   toast("Connected to YouTube Music");
   await boot();

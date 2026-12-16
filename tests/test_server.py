@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -193,6 +195,14 @@ def signed_out(tmp_path, monkeypatch):
     return c
 
 
+def test_status_names_helper_folder_with_id_fixing_manifest(signed_out):
+    status = api(signed_out, "GET", "/api/status").json()
+
+    manifest = json.loads((Path(status["helper"]) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "Music ReShelf helper"
+    assert manifest["key"].startswith("MIIBIjAN")
+
+
 def test_sign_in_from_browser_connects_and_reports_account(signed_out):
     assert api(signed_out, "GET", "/api/status").json()["authed"] is False
 
@@ -223,6 +233,17 @@ def test_failed_account_switch_keeps_previous_sign_in(signed_out):
     assert (status["authed"], status["account"]) == (True, "Account 0")
 
 
+def test_rejected_first_sign_in_leaves_no_credentials(signed_out, tmp_path):
+    signed_out.unauthorized.add("0")
+
+    r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "firefox"})
+
+    assert (r.status_code, r.json()["error"]) == (401, "YouTube Music rejected the credentials - sign in again")
+    assert not (tmp_path / "browser.json").exists()
+    status = api(signed_out, "GET", "/api/status").json()
+    assert (status["authed"], status["error"]) == (False, "")
+
+
 def test_browser_sign_in_error_names_cause_and_stays_signed_out(signed_out):
     r = api(signed_out, "POST", "/api/auth/browser", json={"browser": "netscape"})
 
@@ -239,7 +260,38 @@ def test_browser_list_endpoint_returns_installed_browsers(signed_out, monkeypatc
     assert api(signed_out, "GET", "/api/auth/browsers").json() == found
 
 
-def test_browser_sign_in_is_refused_in_demo_mode(client):
-    r = api(client, "POST", "/api/auth/browser", json={"browser": "firefox"})
+@pytest.mark.parametrize("url", ["/api/auth/browser", "/api/auth/cookie"])
+def test_sign_in_is_refused_in_demo_mode(client, url):
+    r = api(client, "POST", url, json={"browser": "firefox", "cookie": "SID=sid1; __Secure-3PAPISID=papisid1"})
 
     assert (r.status_code, r.json()["error"]) == (400, "Demo mode - no sign-in needed")
+
+
+def test_cookie_sign_in_connects_chosen_account_and_stores_cookie(signed_out, tmp_path):
+    r = api(signed_out, "POST", "/api/auth/cookie",
+            json={"cookie": "SID=sid1; __Secure-3PAPISID=papisid1", "authuser": 1})
+
+    assert (r.status_code, r.json()["authed"], r.json()["account"]) == (200, True, "Account 1")
+    stored = {k.lower(): v for k, v in json.loads((tmp_path / "browser.json").read_text()).items()}
+    assert stored["cookie"] == "SID=sid1; __Secure-3PAPISID=papisid1"
+
+
+@pytest.mark.parametrize(("cookie", "error"), [
+    ("SID=sid1; __Secure-3PAPISID=papisid1\nx-goog-authuser: 5", "The YouTube cookie is malformed - sign in again"),
+    ("SID=sid1; __Secure-3PAPISID=", "The YouTube cookie is malformed - sign in again"),
+    ("SID", "The YouTube cookie is malformed - sign in again"),
+    ("", "The YouTube cookie is malformed - sign in again"),
+    ("SID=sid1; HSID=hsid1", "The cookie has no __Secure-3PAPISID value - sign in to YouTube Music first."),
+])
+def test_cookie_sign_in_rejects_malformed_or_signed_out_cookie(signed_out, tmp_path, cookie, error):
+    r = api(signed_out, "POST", "/api/auth/cookie", json={"cookie": cookie})
+
+    assert (r.status_code, r.json()["error"]) == (401, error)
+    assert not (tmp_path / "browser.json").exists()
+    assert api(signed_out, "GET", "/api/status").json()["authed"] is False
+
+
+def test_cookie_sign_in_needs_page_token(signed_out):
+    r = signed_out.post("/api/auth/cookie", json={"cookie": "SID=sid1; __Secure-3PAPISID=papisid1"})
+
+    assert (r.status_code, r.json()["error"]) == (403, "bad token")
