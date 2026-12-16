@@ -2,6 +2,7 @@
 shaped like the ones ytmusicapi 1.12 returns."""
 
 import json
+import sys
 
 import pytest
 import requests
@@ -40,9 +41,17 @@ def test_setup_browser_auth_writes_private_file(tmp_path):
     setup_browser_auth(auth, HEADERS)
     data = json.loads(auth.read_text())
     assert "cookie" in {k.lower() for k in data}
-    assert oct(auth.stat().st_mode)[-3:] == "600"
     with pytest.raises(AuthError, match="Cookie"):
         setup_browser_auth(auth, "accept: */*\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files have no POSIX permission bits")
+def test_setup_browser_auth_makes_file_readable_by_owner_only(tmp_path):
+    auth = tmp_path / "browser.json"
+
+    setup_browser_auth(auth, HEADERS)
+
+    assert oct(auth.stat().st_mode)[-3:] == "600"
     with pytest.raises(AuthError, match="SAPISIDHASH"):
         setup_browser_auth(auth, HEADERS.replace("authorization: SAPISIDHASH 1700000000_abcdef0123456789\n", ""))
 

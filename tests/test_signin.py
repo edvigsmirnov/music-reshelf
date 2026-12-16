@@ -71,7 +71,6 @@ def test_sign_in_from_browser_writes_browser_auth_for_chosen_account(monkeypatch
     assert data["cookie"] == "SID=sid1; __Secure-3PAPISID=papisid1; HSID=hsid1"
     assert data["x-goog-authuser"] == "1"
     assert YTMusic(str(auth)).auth_type == AuthType.BROWSER
-    assert oct(auth.stat().st_mode)[-3:] == "600"
 
 
 def test_headers_from_cookie_builds_sapisidhash_from_cookie(monkeypatch):

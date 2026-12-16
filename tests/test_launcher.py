@@ -134,7 +134,7 @@ def test_set_up_menu_entry_on_first_start_adds_and_records_it(tmp_path):
 
     assert (entry, write.writes) == (tmp_path / "entry.desktop", 1)
     assert recorded_setup(tmp_path) == {"menu_entry": str(tmp_path / "entry.desktop"),
-                                        "launcher": "/apps/music-reshelf-0.1.0",
+                                        "launcher": str(Path("/apps/music-reshelf-0.1.0")),
                                         "app_folder": str(launcher.APP_FOLDER)}
 
 
@@ -162,7 +162,7 @@ def test_set_up_menu_entry_after_launcher_change_rewrites_kept_entry(tmp_path, m
 
     assert (entry, write.writes) == (tmp_path / "entry.desktop", 2)
     assert recorded_setup(tmp_path) == {"menu_entry": str(tmp_path / "entry.desktop"),
-                                        "launcher": new_launcher,
+                                        "launcher": str(Path(new_launcher)),
                                         "app_folder": str(launcher.APP_FOLDER)}
 
 

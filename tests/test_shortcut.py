@@ -1,4 +1,5 @@
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from music_reshelf.server import create_app
 def scratch_home(tmp_path, monkeypatch):
     """Every menu entry of these tests goes under tmp_path, never into the real app menu."""
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))  # Path.home() on Windows
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "user" / "data"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "user" / "appdata"))
     monkeypatch.delenv("MUSIC_RESHELF_HOME", raising=False)
@@ -31,6 +33,16 @@ def desktop_keys(path):
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "[Desktop Entry]", f"not a desktop entry: {lines[:1]}"
     return dict(line.split("=", 1) for line in lines[1:])
+
+
+def exec_words(path):
+    """The command words of the entry's `Exec` key, decoded by the Desktop Entry Specification's rules."""
+    value = re.sub(r"\\(.)", r"\1", desktop_keys(path)["Exec"])  # string-value escapes
+    words = []
+    for quoted, plain in re.findall(r'"((?:[^"\\]|\\.)*)"|(\S+)', value):
+        word = re.sub(r"\\(.)", r"\1", quoted) if quoted else plain
+        words.append(word.replace("%%", "%"))
+    return words
 
 
 @pytest.mark.parametrize(("cfg_kwargs", "expected"), [
@@ -63,23 +75,27 @@ def test_linux_entry_in_xdg_applications_starts_app_without_terminal(linux, scra
     assert path == scratch_home / "data" / "applications" / "music-reshelf.desktop"
     keys = desktop_keys(path)
     assert keys["Name"] == "Music ReShelf"
-    assert keys["Exec"] == f"{sys.executable} -m music_reshelf --log-to-file"
+    assert exec_words(path) == [sys.executable, "-m", "music_reshelf", "--log-to-file"]
     assert keys["Terminal"] == "false"
     assert keys["Icon"] == str(shortcut.PNG_ICON)
 
 
-def test_linux_entry_quotes_paths_with_reserved_characters(linux, scratch_home, tmp_path):
-    folder = tmp_path / "my $data" / 'a "b" 100%'
+def test_linux_entry_quotes_paths_with_reserved_characters(linux, scratch_home, monkeypatch):
+    monkeypatch.setattr(shortcut.sys, "executable", "/usr/bin/python3")
 
-    path = shortcut.add_shortcut(["--home", str(folder)])
+    path = shortcut.add_shortcut(["--home", '/home/me/my $data/a "b" 100%'])
 
-    quoted = str(folder).replace("%", "%%").replace("$", "\\\\$").replace('"', '\\\\"')
-    assert desktop_keys(path)["Exec"] == f'{sys.executable} -m music_reshelf --home "{quoted}"'
+    assert desktop_keys(path)["Exec"] == ('/usr/bin/python3 -m music_reshelf '
+                                          '--home "/home/me/my \\\\$data/a \\\\"b\\\\" 100%%"')
 
 
-def test_macos_app_runs_start_command_with_icon(monkeypatch, scratch_home):
+@pytest.fixture()
+def macos(monkeypatch):
     monkeypatch.setattr(shortcut.sys, "platform", "darwin")
+    monkeypatch.setattr(shortcut.sys, "executable", "/usr/local/bin/python3")
 
+
+def test_macos_app_runs_start_command_with_icon(macos, scratch_home):
     app = shortcut.add_shortcut(["--log-to-file"])
 
     assert app == scratch_home / "Applications" / "Music ReShelf.app"
@@ -87,14 +103,30 @@ def test_macos_app_runs_start_command_with_icon(monkeypatch, scratch_home):
     assert plist["CFBundleName"] == "Music ReShelf"
     assert plist["CFBundleExecutable"] == "music-reshelf"
     script = app / "Contents" / "MacOS" / "music-reshelf"
-    assert script.read_text() == f"#!/bin/sh\nexec {sys.executable} -m music_reshelf --log-to-file\n"
-    assert script.stat().st_mode & 0o111
+    assert script.read_text(encoding="utf-8") == (
+        "#!/bin/sh\nexec /usr/local/bin/python3 -m music_reshelf --log-to-file\n")
     icns = (app / "Contents" / "Resources" / plist["CFBundleIconFile"]).read_bytes()
     png = shortcut.PNG_ICON.read_bytes()
     assert icns == b"icns" + struct.pack(">I", 16 + len(png)) + b"ic08" + struct.pack(">I", 8 + len(png)) + png
 
 
-def test_windows_link_made_by_powershell_in_start_menu(monkeypatch, scratch_home):
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files have no executable bit")
+def test_macos_app_script_is_executable(macos):
+    app = shortcut.add_shortcut(["--log-to-file"])
+
+    assert oct((app / "Contents" / "MacOS" / "music-reshelf").stat().st_mode)[-3:] == "755"
+
+
+@pytest.mark.parametrize(("interpreters", "target"), [
+    (["python.exe", "pythonw.exe"], "pythonw.exe"),
+    (["python.exe"], "python.exe"),
+], ids=["console-less-pythonw-beside", "python-alone"])
+def test_windows_link_made_by_powershell_in_start_menu(monkeypatch, scratch_home, tmp_path, interpreters, target):
+    python_folder = tmp_path / "python"
+    python_folder.mkdir()
+    for name in interpreters:
+        (python_folder / name).write_bytes(b"")
+    monkeypatch.setattr(shortcut.sys, "executable", str(python_folder / "python.exe"))
     monkeypatch.setattr(shortcut.sys, "platform", "win32")
     calls = []
     monkeypatch.setattr(shortcut.subprocess, "run", lambda command, **kw: calls.append((command, kw["env"])))
@@ -107,7 +139,7 @@ def test_windows_link_made_by_powershell_in_start_menu(monkeypatch, scratch_home
     command, env = calls[0]
     assert command[0] == "powershell"
     assert env["RESHELF_LINK"] == str(link)
-    assert env["RESHELF_TARGET"] == sys.executable
+    assert env["RESHELF_TARGET"] == str(python_folder / target)
     assert env["RESHELF_ARGUMENTS"] == '-m music_reshelf --home "C:\\My Data"'
     assert env["RESHELF_ICON"] == str(shortcut.ICO_ICON)
 
@@ -120,7 +152,7 @@ def test_add_shortcut_option_makes_entry_and_exits_without_server(linux, scratch
 
     path = scratch_home / "data" / "applications" / "music-reshelf.desktop"
     assert capsys.readouterr().out == f"Added to the app menu: {path}\n"
-    assert desktop_keys(path)["Exec"].endswith(f"--log-to-file --home {tmp_path / 'data'}")
+    assert exec_words(path)[-3:] == ["--log-to-file", "--home", str(tmp_path / "data")]
 
 
 def test_add_shortcut_option_writes_relative_data_folder_as_absolute(linux, scratch_home, tmp_path, monkeypatch):
@@ -129,7 +161,7 @@ def test_add_shortcut_option_writes_relative_data_folder_as_absolute(linux, scra
     entry.main(["--add-shortcut", "--home", "rel-data"])
 
     path = scratch_home / "data" / "applications" / "music-reshelf.desktop"
-    assert desktop_keys(path)["Exec"].endswith(f"--log-to-file --home {tmp_path / 'rel-data'}")
+    assert exec_words(path)[-3:] == ["--log-to-file", "--home", str(tmp_path / "rel-data")]
 
 
 def test_shortcut_endpoint_makes_entry_and_names_it(linux, scratch_home, tmp_path):
