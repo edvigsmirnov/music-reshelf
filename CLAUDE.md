@@ -1,20 +1,25 @@
-# ytmo
+# Music ReShelf
 
 Local web app for editing YouTube Music playlists: FastAPI backend over ytmusicapi, vanilla JS front end with no build
-step. Features, edit safety rules and file layout are in [README.md](README.md). Git repository on `main`, no remote yet.
+step. Features, edit safety rules and file layout are in [README.md](README.md). Python module `music_reshelf`,
+distribution and command `music-reshelf`. Git repository on `main`, remote `origin` is
+`github.com/edvigsmirnov/music-reshelf`; the local folder is named `ytmo`. MIT license.
 
 ## Run and install
 
-- The `ytmo` command is a pipx editable install of this folder (`pipx install --force --editable .`). It runs from the
-  source, so front-end changes show on a browser reload; Python changes need a restart of `ytmo`.
-- The user's own instance runs on port 8765 against their real account, with data in `~/.ytmo` (`browser.json`
-  credentials, `cache.db`). Never send edit requests to it and never touch `browser.json`. Read-only API calls are fine
-  for diagnosis: GET the page, take the token from `window.YTMO = { token: "..." }`, send it as the `X-YTMO-Token`
-  header. Jobs and their logs live only in that process's memory (`GET /api/jobs`); `oplog` in `cache.db` records only
-  finished operations.
-- Demo mode (`ytmo --demo`) runs against `ytmo/fake.py`, an in-memory library; its cache is `demo.db` in the data
-  directory. `.claude/launch.json` defines `ytmo-demo`: source code, port 8766, data directory in the session
-  scratchpad. Use it with `preview_start` to verify changes like a user.
+- The `music-reshelf` command is a pipx editable install of this folder (`pipx install --force --editable .`). It runs
+  from the source, so front-end changes show on a browser reload; Python changes need a restart of `music-reshelf`.
+- The user's own instance runs on port 8765 against their real account, with data in `~/.music-reshelf`
+  (`browser.json` credentials, `cache.db`). Never send edit requests to it and never touch `browser.json`. Read-only
+  API calls are fine for diagnosis: GET the page, take the token from `window.RESHELF = { token: "..." }`, send it as
+  the `X-Reshelf-Token` header. Jobs and their logs live only in that process's memory (`GET /api/jobs`); `oplog` in
+  `cache.db` records only finished operations.
+- A start without `--home` or `MUSIC_RESHELF_HOME` renames an old `~/.ytmo` to `~/.music-reshelf`
+  (`move_legacy_home` in `config.py`); the front end moves `ytmo.*` localStorage keys to `reshelf.*`.
+- Demo mode (`music-reshelf --demo`) runs against `music_reshelf/fake.py`, an in-memory library; its cache is
+  `demo.db` in the data directory. `.claude/launch.json` is git-ignored (machine paths); locally it defines
+  `music-reshelf-demo`: source code, port 8766, data directory in a session scratchpad. Use it with `preview_start` to
+  verify changes like a user.
 - Confirm questions are the app's own dialog (`askConfirm` in `app.js`, over any open dialog); in the browser pane
   answer them by clicking `#confirm-bg [data-answer=yes]` or `[data-answer=no]`.
 

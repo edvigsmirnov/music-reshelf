@@ -13,7 +13,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-log = logging.getLogger("ytmo.jobs")
+log = logging.getLogger("music_reshelf.jobs")
 
 
 class Cancelled(Exception):
@@ -84,7 +84,7 @@ class JobManager:
         self._jobs: dict[int, Job] = {}
         self._q: "queue.Queue[Job]" = queue.Queue()
         self._ids = itertools.count(1)
-        self._worker = threading.Thread(target=self._run, name="ytmo-worker", daemon=True)
+        self._worker = threading.Thread(target=self._run, name="reshelf-worker", daemon=True)
         self._worker.start()
 
     def submit(self, kind: str, title: str, fn: Callable[[Job], Any]) -> Job:

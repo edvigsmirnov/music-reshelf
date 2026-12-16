@@ -25,7 +25,7 @@ from .jobs import JobManager
 from .service import Library, OpError
 from .store import Store
 
-log = logging.getLogger("ytmo.server")
+log = logging.getLogger("music_reshelf.server")
 STATIC = Path(__file__).parent / "static"
 
 
@@ -62,8 +62,8 @@ class State:
 def create_app(cfg: Config) -> FastAPI:
     cfg.ensure()
     st = State(cfg)
-    app = FastAPI(title="ytmo", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.ytmo = st
+    app = FastAPI(title="Music ReShelf", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.reshelf = st
     allowed_hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", "127.0.0.1", "localhost", "testserver"}
 
     @app.middleware("http")
@@ -71,7 +71,7 @@ def create_app(cfg: Config) -> FastAPI:
         if request.headers.get("host", "") not in allowed_hosts:
             return JSONResponse({"error": "bad host"}, status_code=403)
         if request.url.path.startswith("/api/") and request.url.path != "/api/backups/download":
-            if not secrets.compare_digest(request.headers.get("x-ytmo-token", ""), st.token):
+            if not secrets.compare_digest(request.headers.get("x-reshelf-token", ""), st.token):
                 return JSONResponse({"error": "bad token"}, status_code=403)
         resp = await call_next(request)
         resp.headers["Cache-Control"] = "no-store"
@@ -102,7 +102,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        html = html.replace("__YTMO_TOKEN__", st.token).replace("__YTMO_VERSION__", __version__)
+        html = html.replace("__RESHELF_TOKEN__", st.token).replace("__RESHELF_VERSION__", __version__)
         return HTMLResponse(html, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' https: data:; "
                                        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "

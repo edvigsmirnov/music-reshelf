@@ -1,15 +1,40 @@
-"""Paths and tunables. Everything lives in one data directory (default ~/.ytmo)."""
+"""Paths and tunables. Everything lives in one data directory (default ~/.music-reshelf)."""
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
+log = logging.getLogger("music_reshelf.config")
+
+HOME_ENV = "MUSIC_RESHELF_HOME"
+HOME_NAME = ".music-reshelf"
+LEGACY_HOME_NAME = ".ytmo"  # data folder of the releases named ytmo
+
 
 def default_home() -> Path:
-    env = os.environ.get("YTMO_HOME")
-    return Path(env).expanduser() if env else Path.home() / ".ytmo"
+    env = os.environ.get(HOME_ENV)
+    return Path(env).expanduser() if env else Path.home() / HOME_NAME
+
+
+def move_legacy_home(user_home: Path) -> str:
+    """Rename `user_home/.ytmo` to `user_home/.music-reshelf`, keeping everything in it.
+
+    Returns "moved"; "kept" when both folders exist (the new one stays in use, the old one is left untouched and
+    named in a warning); or "none" when there is no old folder.
+    """
+    legacy = user_home / LEGACY_HOME_NAME
+    home = user_home / HOME_NAME
+    if not legacy.is_dir():
+        return "none"
+    if home.exists():
+        log.warning("Using %s; the old data folder %s is left as it is", home, legacy)
+        return "kept"
+    legacy.rename(home)
+    log.info("Moved the data folder %s to %s", legacy, home)
+    return "moved"
 
 
 @dataclass

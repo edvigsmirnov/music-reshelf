@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, TypeVar
 
-log = logging.getLogger("ytmo.backend")
+log = logging.getLogger("music_reshelf.backend")
 
 T = TypeVar("T")
 

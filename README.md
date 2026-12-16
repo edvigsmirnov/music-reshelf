@@ -1,4 +1,6 @@
-# ytmo — YouTube Music organizer
+<img src="music_reshelf/static/icons/music-reshelf-glyph.svg" alt="" width="64" align="right">
+
+# Music ReShelf
 
 A local web app for managing YouTube Music playlists without the pain:
 
@@ -16,45 +18,46 @@ A local web app for managing YouTube Music playlists without the pain:
 - **History and undo**: every change saves a snapshot of the playlist first. Undo, on the result message or in *History*, puts back the tracks and their order, including removed ones; a like or unlike is undone by the opposite rating.
 - **Backup**: exports every playlist to JSON.
 
-Everything runs on your computer. The server only listens on 127.0.0.1, and your credentials are stored in `~/.ytmo/browser.json`.
+Everything runs on your computer. The server only listens on 127.0.0.1, and your credentials are stored in `~/.music-reshelf/browser.json`.
+
+Music ReShelf is an independent project. It is not affiliated with, endorsed by or sponsored by Google or YouTube.
 
 ## Install
 
 Requires Python 3.10+.
 
 ```bash
-cd ytmo
-pipx install .            # or: uv tool install .   or: pip install .
-ytmo                      # opens http://127.0.0.1:8765
+pipx install git+https://github.com/edvigsmirnov/music-reshelf.git   # or: uv tool install, or pip install
+music-reshelf                                                        # opens http://127.0.0.1:8765
 ```
 
-For development: `pip install -e ".[dev]"` then `pytest`.
+For development: clone the repository, `pip install -e ".[dev]"`, then `pytest`.
 
-Try it without your account first: `ytmo --demo` (a fake in-memory library; nothing touches YouTube).
+Try it without your account first: `music-reshelf --demo` (a fake in-memory library; nothing touches YouTube).
 
 ## Sign in (once)
 
-ytmo uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browser" authentication. The first start shows these instructions:
+Music ReShelf uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browser" authentication. The first start shows these instructions:
 
 1. Open music.youtube.com while signed in, open DevTools (F12) and go to **Network**. Filter by `browse`.
 2. Click something in YT Music so a **POST** to `/youtubei/v1/browse` appears.
-3. Right-click it → Copy → **Copy as cURL** (cmd or bash; "Copy all as cURL" works too), or copy the raw request headers. Paste into ytmo.
+3. Right-click it → Copy → **Copy as cURL** (cmd or bash; "Copy all as cURL" works too), or copy the raw request headers. Paste into Music ReShelf.
 
-The headers must include `cookie:` and `authorization: SAPISIDHASH …`. The credentials stay valid until you sign out of that browser session. To switch accounts, delete `~/.ytmo/browser.json`.
+The headers must include `cookie:` and `authorization: SAPISIDHASH …`. The credentials stay valid until you sign out of that browser session. To switch accounts, delete `~/.music-reshelf/browser.json`.
 
 ## How edits work (the "robust" part)
 
-YouTube Music has no official API for this. ytmusicapi uses the same internal endpoints as the web app, so ytmo is defensive about every write:
+YouTube Music has no official API for this. ytmusicapi uses the same internal endpoints as the web app, so Music ReShelf is defensive about every write:
 
-1. **Fresh read**: the playlist is re-read from YouTube Music before each edit. The local cache is only used for browsing, so edits made on your phone are never overwritten. An opened playlist shows the cached copy first, then reloads from YouTube Music in the background; it also reloads when you switch back to the ytmo tab.
+1. **Fresh read**: the playlist is re-read from YouTube Music before each edit. The local cache is only used for browsing, so edits made on your phone are never overwritten. An opened playlist shows the cached copy first, then reloads from YouTube Music in the background; it also reloads when you switch back to the Music ReShelf tab.
 2. **Snapshot**: the playlist is saved locally (last 40 per playlist) before anything changes.
 3. **Paced, small steps**: writes are spaced 0.35 s apart, adds and removes go in batches of 50, moves in batches of 25, and temporary failures are retried with backoff. Credential errors are never retried.
 4. **Verify**: the playlist is read back after the change. If the order drifted (for example, something was added from the phone mid-sort), it plans again and fixes it, up to 3 passes.
 
 Other details:
 - **Moves are copy, then remove.** Tracks are removed from the source only once they are confirmed in the target. If adding fails, the source is untouched.
-- **Duplicates are skipped by default.** YouTube Music rejects a whole batch if one song is already in the playlist, so ytmo filters those out first and reports "N already there". Tick *allow duplicates* to override.
-- **Minimal reordering.** YouTube only supports "move track X before track Y" (or to the end), sent up to 25 per request. ytmo keeps the longest run of tracks already in the right order and moves only the rest: moving one track to the bottom is one move; fully re-sorting 1,000 random tracks takes about 950 moves in about 40 requests. After each pass ytmo reads the playlist back, waiting up to 8 s for YouTube to show the new order. Jobs show progress and an ETA, and can be cancelled between requests without losing tracks.
+- **Duplicates are skipped by default.** YouTube Music rejects a whole batch if one song is already in the playlist, so Music ReShelf filters those out first and reports "N already there". Tick *allow duplicates* to override.
+- **Minimal reordering.** YouTube only supports "move track X before track Y" (or to the end), sent up to 25 per request. Music ReShelf keeps the longest run of tracks already in the right order and moves only the rest: moving one track to the bottom is one move; fully re-sorting 1,000 random tracks takes about 950 moves in about 40 requests. After each pass Music ReShelf reads the playlist back, waiting up to 8 s for YouTube to show the new order. Jobs show progress and an ETA, and can be cancelled between requests without losing tracks.
 - **Read-only playlists**: Liked Music and other people's playlists can be copied from but are never edited. Liked Music changes only through like and unlike.
 - **Edits run one at a time** on a single worker, so two operations can't interleave.
 
@@ -65,26 +68,31 @@ The server binds to 127.0.0.1 only. Every API call needs a random per-run token 
 ## Options
 
 ```
-ytmo --port 8765 --home ~/.ytmo --no-browser --write-interval 0.35 -v
+music-reshelf --port 8765 --home ~/.music-reshelf --no-browser --write-interval 0.35 -v
 ```
-`YTMO_HOME` also sets the data directory. Data directory contents: `browser.json` (credentials), `cache.db` (cache, snapshots, history) and `backups/`.
+`MUSIC_RESHELF_HOME` also sets the data directory. Data directory contents: `browser.json` (credentials), `cache.db` (cache, snapshots, history) and `backups/`. When neither `--home` nor `MUSIC_RESHELF_HOME` is given and `~/.ytmo` exists, the start moves it to `~/.music-reshelf`.
 
 ## Troubleshooting
 
-- **"Unexpected response layout … ytmusicapi may need an update"**: YouTube changed something internally. Run `pip install -U ytmusicapi` (or `pipx upgrade ytmo` after bumping the pin).
+- **"Unexpected response layout … ytmusicapi may need an update"**: YouTube changed something internally. Run `pip install -U ytmusicapi` (or `pipx upgrade music-reshelf` after bumping the pin).
 - **Sign-in screen appears again**: the cookie expired (you signed out in that browser). Paste fresh headers.
 - **A change looks wrong**: open *History* in that playlist's toolbar and undo the change. An undo is itself snapshotted, so it can be undone too.
 
 ## Layout
 
 ```
-ytmo/backend.py    ytmusicapi wrapper: normalising, pacing, retries, error mapping
-ytmo/fake.py       in-memory YouTube Music for --demo and tests
-ytmo/planning.py   pure logic: reorder planner, title normalisation, sort keys
-ytmo/service.py    every operation (fresh read → snapshot → edit → verify)
-ytmo/store.py      SQLite cache, snapshots, history
-ytmo/jobs.py       single-worker job queue with progress and cancel
-ytmo/server.py     FastAPI + token/host guard
-ytmo/static/       UI (vanilla JS, no build step)
-tests/             73 tests (planner, operations incl. failure and concurrency cases, HTTP API, ytmusicapi wrapper)
+music_reshelf/backend.py    ytmusicapi wrapper: normalising, pacing, retries, error mapping
+music_reshelf/fake.py       in-memory YouTube Music for --demo and tests
+music_reshelf/planning.py   pure logic: reorder planner, title normalisation, sort keys
+music_reshelf/service.py    every operation (fresh read → snapshot → edit → verify)
+music_reshelf/store.py      SQLite cache, snapshots, history
+music_reshelf/jobs.py       single-worker job queue with progress and cancel
+music_reshelf/server.py     FastAPI + token/host guard
+music_reshelf/static/       UI (vanilla JS, no build step) and icons
+tests/                      pytest: planner, operations incl. failure and concurrency cases, HTTP API, ytmusicapi wrapper
+tools/                      move_experiment.py: checks YouTube's move semantics on a throwaway playlist
 ```
+
+## License
+
+[MIT](LICENSE)

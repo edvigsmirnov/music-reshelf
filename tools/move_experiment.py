@@ -6,12 +6,12 @@ Questions:
   c) Do several no-successor moves in one request append a block in order?
   d) Does a block reach the end with one no-successor move followed by moves before it, in one request?
 
-The real run reads credentials from <data dir>/browser.json (default ~/.ytmo, or YTMO_HOME) and never writes it.
-It takes the first 6 tracks of Liked Music, creates the private playlist "ytmo move test", runs the three cases,
+The real run reads credentials from <data dir>/browser.json (default ~/.music-reshelf, or MUSIC_RESHELF_HOME) and never writes it.
+It takes the first 6 tracks of Liked Music, creates the private playlist "Music ReShelf move test", runs the three cases,
 reading the order back after each, and deletes the playlist at the end, also after a failure.
 
-    PYTHONPATH=. <ytmo venv>/bin/python tools/move_experiment.py            # real account
-    PYTHONPATH=. <ytmo venv>/bin/python tools/move_experiment.py --dry-run  # in-memory, assumed semantics
+    PYTHONPATH=. <music-reshelf venv>/bin/python tools/move_experiment.py            # real account
+    PYTHONPATH=. <music-reshelf venv>/bin/python tools/move_experiment.py --dry-run  # in-memory, assumed semantics
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Protocol
 
 Move = tuple[str, str | None]  # (entry, successor); no successor means "to the end" if YouTube allows it
 
-TEST_TITLE = "ytmo move test"
+TEST_TITLE = "Music ReShelf move test"
 TRACK_COUNT = 6
 LATE_READ_SECONDS = 3  # a second look at the order, reported next to the first read after an edit
 
@@ -85,8 +85,8 @@ class MemoryTarget:
 
 class YouTubeTarget:
     def __init__(self) -> None:
-        from ytmo.backend import YTMBackend
-        from ytmo.config import Config, default_home
+        from music_reshelf.backend import YTMBackend
+        from music_reshelf.config import Config, default_home
 
         self.backend = YTMBackend(Config(home=default_home()).auth_file)
 

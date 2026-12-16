@@ -3,20 +3,20 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from ytmo.config import Config
-from ytmo.server import create_app
+from music_reshelf.config import Config
+from music_reshelf.server import create_app
 
 
 @pytest.fixture()
 def client(tmp_path):
     app = create_app(Config(home=tmp_path, demo=True))
     c = TestClient(app)
-    c.token = app.state.ytmo.token
+    c.token = app.state.reshelf.token
     return c
 
 
 def api(c, method, url, **kw):
-    return c.request(method, url, headers={"X-YTMO-Token": c.token}, **kw)
+    return c.request(method, url, headers={"X-Reshelf-Token": c.token}, **kw)
 
 
 def wait(c, job):
@@ -30,8 +30,8 @@ def wait(c, job):
 
 def test_token_and_host_guards(client):
     assert client.get("/api/status").status_code == 403
-    assert client.get("/api/status", headers={"X-YTMO-Token": "nope"}).status_code == 403
-    assert client.get("/api/status", headers={"X-YTMO-Token": client.token, "Host": "evil.com"}).status_code == 403
+    assert client.get("/api/status", headers={"X-Reshelf-Token": "nope"}).status_code == 403
+    assert client.get("/api/status", headers={"X-Reshelf-Token": client.token, "Host": "evil.com"}).status_code == 403
     r = client.get("/")
     assert r.status_code == 200 and client.token in r.text
     assert api(client, "GET", "/api/status").json()["authed"] is True

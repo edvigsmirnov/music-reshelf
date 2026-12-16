@@ -1,10 +1,21 @@
-/* ytmo front-end: vanilla JS, no build step. */
+/* Music ReShelf front end: vanilla JS, no build step. */
 "use strict";
 
-const TOKEN = window.YTMO.token;
+const TOKEN = window.RESHELF.token;
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const DRAG_MIME = "application/x-ytmo";
+const DRAG_MIME = "application/x-music-reshelf";
+
+// Settings saved by the releases named ytmo, under "ytmo." keys, move to "reshelf." once; a newer value wins.
+function moveLegacySettings() {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith("ytmo.")) continue;
+    const newKey = "reshelf." + key.slice("ytmo.".length);
+    if (localStorage.getItem(newKey) === null) localStorage.setItem(newKey, localStorage.getItem(key));
+    localStorage.removeItem(key);
+  }
+}
+moveLegacySettings();
 
 const S = {
   playlists: [],
@@ -37,7 +48,7 @@ const typeBadge = (t) => t === "MUSIC_VIDEO_TYPE_OMV" ? `<span class="badge">vid
 async function api(method, url, body) {
   const r = await fetch(url, {
     method,
-    headers: { "X-YTMO-Token": TOKEN, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    headers: { "X-Reshelf-Token": TOKEN, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   let data = null;
@@ -71,7 +82,7 @@ const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e)
 
 // ------------------------------------------------------------------ boot
 async function boot() {
-  $("#brand").title = "ytmo " + window.YTMO.version;
+  $("#brand").title = "Music ReShelf " + window.RESHELF.version;
   const st = await api("GET", "/api/status");
   S.status = st;
   $("#demo-badge").hidden = !st.demo;
@@ -80,7 +91,7 @@ async function boot() {
   $("#account").textContent = st.account || "";
   $("#auth").hidden = true;
   await loadPlaylists(false);
-  const last = localStorage.getItem("ytmo.last");
+  const last = localStorage.getItem("reshelf.last");
   if (last && S.playlists.some((p) => p.id === last)) openPlaylist(last);
   pollJobs(true);
 }
@@ -116,8 +127,8 @@ function isEditable(p) { return p && p.owned !== false && p.id !== "LM" && p.id 
 // Sidebar order and pins, kept in this browser. `openedAt`: playlist id -> when it was last opened here (ms).
 const SIDEBAR_SORTS = [["youtube", "YouTube Music order"], ["name", "Name"], ["count", "Track count"], ["recent", "Recently opened"]];
 const sidebarPrefs = Object.assign({ sort: "youtube", pinned: [], openedAt: {} },
-  JSON.parse(localStorage.getItem("ytmo.sidebar") || "{}"));
-const saveSidebarPrefs = () => localStorage.setItem("ytmo.sidebar", JSON.stringify(sidebarPrefs));
+  JSON.parse(localStorage.getItem("reshelf.sidebar") || "{}"));
+const saveSidebarPrefs = () => localStorage.setItem("reshelf.sidebar", JSON.stringify(sidebarPrefs));
 
 // Liked Music first, then pinned playlists, then the rest; each group in the chosen sort.
 function sidebarOrder(playlists) {
@@ -247,7 +258,7 @@ function showPlaylist(data, keepSel) {
   // a queued edit keeps its rows pending until its own job finishes
   if (switched || !jobsActive()) S.pending.clear();
   else S.pending = new Map([...S.pending].map(([k, kind]) => [newKeyOf(k), kind]).filter(([k]) => k));
-  localStorage.setItem("ytmo.last", id);
+  localStorage.setItem("reshelf.last", id);
   if (switched) { sidebarPrefs.openedAt[id] = Date.now(); saveSidebarPrefs(); }
   const p = S.playlists.find((x) => x.id === id);
   if (p) { p.count = data.tracks.length; p.owned = data.owned; }
@@ -841,18 +852,18 @@ async function dragVideoIds(d) {
 function setPanelOpen(open) {
   $("#layout").classList.toggle("no-panel", !open);
   $("#btn-panel").setAttribute("aria-pressed", String(open));
-  localStorage.setItem("ytmo.panel", open ? "1" : "0");
+  localStorage.setItem("reshelf.panel", open ? "1" : "0");
 }
 $("#btn-panel").onclick = () => setPanelOpen($("#layout").classList.contains("no-panel"));
-setPanelOpen(localStorage.getItem("ytmo.panel") !== "0");
+setPanelOpen(localStorage.getItem("reshelf.panel") !== "0");
 
 function setCompactRows(compact) {
   $("#tracks").classList.toggle("compact", compact);
   $("#btn-compact").setAttribute("aria-pressed", String(compact));
-  localStorage.setItem("ytmo.compact", compact ? "1" : "0");
+  localStorage.setItem("reshelf.compact", compact ? "1" : "0");
 }
 $("#btn-compact").onclick = () => setCompactRows(!$("#tracks").classList.contains("compact"));
-setCompactRows(localStorage.getItem("ytmo.compact") === "1");
+setCompactRows(localStorage.getItem("reshelf.compact") === "1");
 
 // ------------------------------------------------------------------ panel widths
 const PANEL_WIDTHS = {
@@ -870,7 +881,7 @@ function setPanelWidth(name, px) {
 }
 
 for (const name of Object.keys(PANEL_WIDTHS)) {
-  const saved = Number(localStorage.getItem(`ytmo.width.${name}`));
+  const saved = Number(localStorage.getItem(`reshelf.width.${name}`));
   if (saved) setPanelWidth(name, saved);
 }
 
@@ -892,7 +903,7 @@ $$(".resizer").forEach((handle) => {
       handle.removeEventListener("pointercancel", onEnd);
       handle.classList.remove("active");
       document.body.classList.remove("resizing");
-      localStorage.setItem(`ytmo.width.${name}`, String(pane.offsetWidth));
+      localStorage.setItem(`reshelf.width.${name}`, String(pane.offsetWidth));
     };
     handle.addEventListener("pointermove", onMove);
     handle.addEventListener("pointerup", onEnd);
@@ -900,7 +911,7 @@ $$(".resizer").forEach((handle) => {
   });
   handle.addEventListener("dblclick", () => {
     $("#layout").style.removeProperty(PANEL_WIDTHS[name].cssVar);
-    localStorage.removeItem(`ytmo.width.${name}`);
+    localStorage.removeItem(`reshelf.width.${name}`);
   });
 });
 
@@ -1058,8 +1069,8 @@ const RELEASE_TYPES = [["all", "All"], ["Album", "Albums"], ["EP", "EPs"], ["Sin
 const RELEASE_TYPE_ORDER = { Album: 0, EP: 1, Single: 2 };
 const ARTIST_MAX_AGE_SECONDS = 24 * 3600;
 const discoPrefs = Object.assign({ type: "all", newestFirst: true, unfolded: false },
-  JSON.parse(localStorage.getItem("ytmo.disco") || "{}"));
-const saveDiscoPrefs = () => localStorage.setItem("ytmo.disco", JSON.stringify(discoPrefs));
+  JSON.parse(localStorage.getItem("reshelf.disco") || "{}"));
+const saveDiscoPrefs = () => localStorage.setItem("reshelf.disco", JSON.stringify(discoPrefs));
 
 const openArtist = guard(async (channelId, { refresh = false } = {}) => {
   if (!refresh) $("#results").innerHTML = `<div class="pad muted">Loading discography…</div>`;

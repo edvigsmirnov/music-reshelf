@@ -6,7 +6,7 @@ import json
 import pytest
 from ytmusicapi.exceptions import YTMusicServerError
 
-from ytmo.backend import AuthError, BackendError, YTMBackend, setup_browser_auth, track_from_ytm
+from music_reshelf.backend import AuthError, BackendError, YTMBackend, setup_browser_auth, track_from_ytm
 
 HEADERS = """accept: */*
 accept-language: en-US,en;q=0.9
@@ -131,7 +131,7 @@ def test_retry_on_server_error_then_success(backend, monkeypatch):
         return "STATUS_SUCCEEDED"
 
     monkeypatch.setattr(backend.yt, "remove_playlist_items", flaky)
-    monkeypatch.setattr("ytmo.backend.time.sleep", lambda s: None)
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
     backend.remove("PL1", [("a", "S1")])
     assert n["i"] == 2
 
@@ -258,7 +258,7 @@ CURL_CMD = r"""curl ^"https://music.youtube.com/youtubei/v1/browse?prettyPrint=f
 
 @pytest.mark.parametrize("curl", [CURL_BASH, CURL_CMD])
 def test_headers_from_curl(curl):
-    from ytmo.backend import headers_from_curl
+    from music_reshelf.backend import headers_from_curl
     raw = headers_from_curl(curl)
     hdr = dict(line.split(": ", 1) for line in raw.splitlines())
     assert hdr["authorization"].startswith("SAPISIDHASH 1700000000_abc")
@@ -277,6 +277,6 @@ def test_setup_from_curl(tmp_path):
 
 
 def test_copy_all_as_curl_picks_authorized_command():
-    from ytmo.backend import headers_from_curl
+    from music_reshelf.backend import headers_from_curl
     many = "curl 'https://music.youtube.com/sw.js' -H 'accept: */*' ;\n" + CURL_BASH
     assert "SAPISIDHASH" in headers_from_curl(many)

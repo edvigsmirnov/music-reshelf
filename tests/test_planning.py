@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from ytmo.planning import (apply_moves, insert_block, norm_title, plan_moves, reconcile_target, release_year,
+from music_reshelf.planning import (apply_moves, insert_block, norm_title, plan_moves, reconcile_target, release_year,
                            song_key, sorted_ids, year_sorted_ids)
 
 

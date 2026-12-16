@@ -1,6 +1,6 @@
 """In-memory stand-in for YouTube Music.
 
-Used by `ytmo --demo` and by the test-suite. It mimics the behaviour the real app
+Used by `music-reshelf --demo` and by the test-suite. It mimics the behaviour the real app
 depends on: per-entry setVideoIds, "move X before Y", batch rejection when a
 duplicate is added with duplicates=False, read-only Liked Music, add-to-bottom.
 """

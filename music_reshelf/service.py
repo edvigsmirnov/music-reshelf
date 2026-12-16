@@ -616,7 +616,7 @@ class Library:
                 data["playlists"].append({"id": pl.id, "title": pl.title, "owned": pl.owned,
                                           "tracks": [t.to_dict() for t in pl.tracks]})
                 job.step(f"Saved “{pl.title}”")
-            name = time.strftime("ytmo-backup-%Y%m%d-%H%M%S.json")
+            name = time.strftime("music-reshelf-backup-%Y%m%d-%H%M%S.json")
             path = self.cfg.backup_dir / name
             path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             n = sum(len(p["tracks"]) for p in data["playlists"])

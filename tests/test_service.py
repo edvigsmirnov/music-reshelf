@@ -3,13 +3,13 @@ from dataclasses import replace
 
 import pytest
 
-from ytmo.backend import BackendError, Playlist, Track
-from ytmo.config import Config
-from ytmo.fake import FakeBackend
-from ytmo.jobs import JobManager
-from ytmo.planning import song_key
-from ytmo.service import Library, OpError
-from ytmo.store import Store
+from music_reshelf.backend import BackendError, Playlist, Track
+from music_reshelf.config import Config
+from music_reshelf.fake import FakeBackend
+from music_reshelf.jobs import JobManager
+from music_reshelf.planning import song_key
+from music_reshelf.service import Library, OpError
+from music_reshelf.store import Store
 
 
 @pytest.fixture()
@@ -250,7 +250,7 @@ def test_reorder_rereads_stale_order_instead_of_moving_again(env, monkeypatch):
     lib, fake = env
     pid = owned_ids(fake)[0]
     s = sets(fake, pid)
-    monkeypatch.setattr("ytmo.service.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("music_reshelf.service.time.sleep", lambda seconds: None)
     fake.read_lag_seconds = 30
     stale = {"reads_left": 0, "playlist": None}
     orig_move, orig_get = fake.move, fake.get_playlist

@@ -2,8 +2,8 @@ import json
 import sqlite3
 from dataclasses import replace
 
-from ytmo.backend import Album, Artist, Playlist, Release, Track
-from ytmo.store import Store
+from music_reshelf.backend import Album, Artist, Playlist, Release, Track
+from music_reshelf.store import Store
 
 # The albums table as databases created before full album caching have it.
 OLD_ALBUMS_TABLE = """

@@ -9,3 +9,5 @@ venv/
 
 # Task state of the hey-lets-work skill
 .claude/tasks/
+# Preview server configurations with machine paths
+.claude/launch.json
