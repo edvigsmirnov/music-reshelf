@@ -8,8 +8,6 @@ import re
 import unicodedata
 from typing import Callable, Iterable, Mapping, Sequence
 
-# ------------------------------------------------------------------ reordering
-
 
 def _lis_indices(seq: Sequence[int]) -> list[int]:
     """Indices of one longest strictly increasing subsequence (O(n log n))."""
@@ -102,14 +100,12 @@ def insert_block(order: Sequence[str], block: Sequence[str], before: str | None,
     return rest[:i] + blk + rest[i:]
 
 
-# --------------------------------------------------------------- normalisation
-
 _NOISE = re.compile(
     r"\b(?:official|video|audio|lyrics?|visuali[sz]er|remaster(?:ed)?|hd|hq|4k|explicit|clean|"
     r"music video|mv|from\b.*|stereo|mono|single version|album version|radio edit)\b",
 )
 _BRACKETS = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
-_FEAT = re.compile(r"\s+(feat\.?|ft\.?|featuring|with)\s+.*$")
+_FEAT = re.compile(r"\s+(feat\.?|ft\.?|featuring)\s+.*$")
 _DASH_SUFFIX = re.compile(r"\s+[-–—]\s+(.*)$")
 _NONWORD = re.compile(r"[^\w]+", re.UNICODE)
 
@@ -131,7 +127,9 @@ def norm_title(title: str) -> str:
 
     def bracket(m: re.Match[str]) -> str:
         inner = m.group(1).strip()
-        return "" if (_NOISE.search(inner) or _FEAT.match(" " + inner) or inner.startswith(("feat", "ft"))) else f" {inner} "
+        # "with" credits a guest only inside brackets; bare, it is part of titles like "Stay With Me".
+        is_credit = _FEAT.match(" " + inner) or inner.startswith(("feat", "ft", "with "))
+        return "" if (_NOISE.search(inner) or is_credit) else f" {inner} "
 
     t = _BRACKETS.sub(bracket, t)
     m = _DASH_SUFFIX.search(t)
@@ -150,8 +148,6 @@ def norm_artist(artists: str) -> str:
 def song_key(title: str, artists: str) -> str:
     return f"{norm_artist(artists)}|{norm_title(title)}"
 
-
-# ---------------------------------------------------------------------- sorting
 
 def _natural(s: str) -> list[object]:
     return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", _fold(s).strip())]

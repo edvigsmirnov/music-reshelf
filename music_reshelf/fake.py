@@ -54,8 +54,6 @@ class FakeBackend:
             self._build_library()
             self._build_artists()
 
-    # ----------------------------------------------------------- data generation
-
     def _nid(self, prefix: str) -> str:
         return f"{prefix}{next(self._ids):06d}"
 
@@ -134,8 +132,6 @@ class FakeBackend:
         self.albums[bid] = Album(browseId=bid, title=title, artists=artist, year=year, thumb="", tracks=tracks,
                                  releaseType=release_type)
 
-    # ------------------------------------------------------------- helpers
-
     def _tick(self, name: str) -> None:
         self.calls.append(name)
         if self.latency:
@@ -154,8 +150,6 @@ class FakeBackend:
 
     def entries(self, pid: str) -> list[tuple[str, str]]:
         return list(self._pl(pid)["entries"])
-
-    # ------------------------------------------------------------- Backend API
 
     def whoami(self) -> str:
         return "Demo account"
@@ -271,7 +265,7 @@ class FakeBackend:
             if rating not in ("LIKE", "DISLIKE", "INDIFFERENT"):
                 raise BackendError(f"Invalid rating {rating}")
             liked = self._pl("LM")["entries"]
-            liked[:] =[e for e in liked if e[0] != video_id]
+            liked[:] = [e for e in liked if e[0] != video_id]
             self.disliked.discard(video_id)
             if rating == "LIKE":
                 liked.insert(0, (video_id, ""))

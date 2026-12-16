@@ -96,6 +96,22 @@ def test_port_holder_of_closed_port_is_none():
     assert entry.port_holder("127.0.0.1", port) == "none"
 
 
+def test_port_holder_of_program_answering_without_http_is_other():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        def greet_like_ssh():
+            for _ in range(2):  # the open check, then the page request
+                conn, _ = listener.accept()
+                with conn:
+                    conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+
+        threading.Thread(target=greet_like_ssh, daemon=True).start()
+
+        assert entry.port_holder("127.0.0.1", listener.getsockname()[1]) == "other"
+
+
 def test_cancel_active_stops_running_and_queued_jobs():
     jobs = JobManager()
     started = threading.Event()

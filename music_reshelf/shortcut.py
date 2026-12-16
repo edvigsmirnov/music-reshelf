@@ -1,4 +1,6 @@
-"""App-menu entry that starts Music ReShelf without a terminal: Linux app menu, macOS Applications, Windows Start Menu."""
+"""App-menu entry that starts Music ReShelf without a terminal.
+
+It goes into the Linux app menu, macOS Applications or the Windows Start Menu."""
 
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Config, default_home
+from .config import HOME_NAME, Config
 from .launcher import launcher_path
 
 APP_NAME = "Music ReShelf"
@@ -23,10 +25,11 @@ ICO_ICON = ICONS / "favicon.ico"
 def start_arguments(cfg: Config) -> list[str]:
     """Command-line arguments that start the app as `cfg` describes, logging to a file since no terminal shows it.
 
-    Demo mode is never carried over; data folder and port only when they differ from the defaults.
+    Demo mode is never carried over; data folder and port only when they differ from the defaults. The data folder
+    is compared with the one a start without MUSIC_RESHELF_HOME uses, since the entry starts without that variable.
     """
     arguments = ["--log-to-file"]
-    if cfg.home != default_home():
+    if cfg.home != Path.home() / HOME_NAME:
         arguments += ["--home", str(cfg.home)]
     if cfg.port != Config.port:
         arguments += ["--port", str(cfg.port)]

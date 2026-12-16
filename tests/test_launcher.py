@@ -56,8 +56,6 @@ def started(monkeypatch, root_log_handlers_restored):
     return menu_entries
 
 
-# ------------------------------------------------------------------ launcher_path
-
 def test_launcher_path_when_unset_is_none(monkeypatch):
     monkeypatch.delenv("PYAPP", raising=False)
 
@@ -87,8 +85,6 @@ def test_launcher_path_for_missing_file_is_none(tmp_path, monkeypatch):
 
     assert launcher.launcher_path() is None
 
-
-# ------------------------------------------------------------------ helper folder and setup
 
 def test_helper_folder_without_launcher_is_package_helper(tmp_path, monkeypatch):
     monkeypatch.delenv("PYAPP", raising=False)
@@ -201,8 +197,6 @@ def test_set_up_menu_entry_after_failure_tries_again_next_start(tmp_path, error)
         tmp_path / "e.lnk")
 
 
-# ------------------------------------------------------------------ launcher-aware commands
-
 def test_start_command_under_launcher_runs_launcher(launcher_file):
     assert shortcut.start_command(["--log-to-file"]) == [str(launcher_file), "--log-to-file"]
 
@@ -218,8 +212,6 @@ def test_status_under_launcher_names_helper_copy(tmp_path, launcher_file):
 
     assert status["helper"] == str(tmp_path / "data" / "helper")
 
-
-# ------------------------------------------------------------------ main
 
 def test_first_launcher_start_adds_menu_entry_and_copies_helper(tmp_path, launcher_file, started):
     entry.main(["--no-browser", "--no-update-check", "--home", str(tmp_path / "data")])

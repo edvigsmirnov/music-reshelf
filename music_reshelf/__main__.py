@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import logging
 import logging.handlers
 import os
@@ -47,7 +48,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.home is None and not os.environ.get(HOME_ENV):
         move_legacy_home(Path.home())
-    cfg = Config(home=(args.home or default_home()).expanduser(), port=args.port, demo=args.demo,
+    cfg = Config(home=(args.home or default_home()).expanduser().absolute(), port=args.port, demo=args.demo,
                  check_updates=not (args.demo or args.no_update_check))
     if args.write_interval is not None:
         cfg.write_interval_s = max(0.0, args.write_interval)
@@ -114,7 +115,7 @@ def port_holder(host: str, port: int) -> str:
     try:
         with no_proxy.open(f"http://{host}:{port}/", timeout=3) as resp:
             page = resp.read(65536).decode("utf-8", "replace")
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # the last: an answer that is not HTTP
         return "other"
     return "music-reshelf" if "window.RESHELF" in page else "other"
 

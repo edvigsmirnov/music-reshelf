@@ -65,10 +65,6 @@ class Job:
         if self._cancel.is_set():
             raise Cancelled()
 
-    @property
-    def cancelled(self) -> bool:
-        return self._cancel.is_set()
-
     def public(self) -> dict[str, Any]:
         return {
             "id": self.id, "kind": self.kind, "title": self.title, "status": self.status,
@@ -82,7 +78,7 @@ class Job:
 class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[int, Job] = {}
-        self._q: "queue.Queue[Job]" = queue.Queue()
+        self._queue: "queue.Queue[Job]" = queue.Queue()
         self._ids = itertools.count(1)
         self._worker = threading.Thread(target=self._run, name="reshelf-worker", daemon=True)
         self._worker.start()
@@ -90,7 +86,7 @@ class JobManager:
     def submit(self, kind: str, title: str, fn: Callable[[Job], Any]) -> Job:
         job = Job(id=next(self._ids), kind=kind, title=title, fn=fn)
         self._jobs[job.id] = job
-        self._q.put(job)
+        self._queue.put(job)
         self._prune()
         return job
 
@@ -126,7 +122,7 @@ class JobManager:
         return len(cancelled)
 
     def wait(self, jid: int, timeout: float = 60.0) -> Job:
-        """Block until a job finishes (tests / CLI)."""
+        """Block until a job finishes and return it; raise TimeoutError after `timeout` seconds."""
         end = time.time() + timeout
         while time.time() < end:
             j = self._jobs[jid]
@@ -142,7 +138,7 @@ class JobManager:
 
     def _run(self) -> None:
         while True:
-            job = self._q.get()
+            job = self._queue.get()
             if job.status == "cancelled":
                 continue
             job.status = "running"

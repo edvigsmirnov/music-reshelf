@@ -6,9 +6,10 @@ Questions:
   c) Do several no-successor moves in one request append a block in order?
   d) Does a block reach the end with one no-successor move followed by moves before it, in one request?
 
-The real run reads credentials from <data dir>/browser.json (default ~/.music-reshelf, or MUSIC_RESHELF_HOME) and never writes it.
-It takes the first 6 tracks of Liked Music, creates the private playlist "Music ReShelf move test", runs the three cases,
-reading the order back after each, and deletes the playlist at the end, also after a failure.
+The real run reads credentials from <data dir>/browser.json (default ~/.music-reshelf, or MUSIC_RESHELF_HOME)
+and never writes it. It takes the first 6 tracks of Liked Music, creates the private playlist
+"Music ReShelf move test", runs the four cases, reading the order back after each, and deletes the playlist
+at the end, also after a failure.
 
     PYTHONPATH=. <music-reshelf venv>/bin/python tools/move_experiment.py            # real account
     PYTHONPATH=. <music-reshelf venv>/bin/python tools/move_experiment.py --dry-run  # in-memory, assumed semantics
@@ -140,7 +141,8 @@ def run_case(target: Target, pid: str, name: str, moves_of: Callable[[list[str]]
         time.sleep(LATE_READ_SECONDS)
         late = [s for s, _ in target.entries(pid)]
         # Reads are not monotonic: a later read can show an older order, so this one is only reported.
-        print(f"    after {LATE_READ_SECONDS} s {show(late)}{'' if late == actual else '  (changed since the first read)'}")
+        changed = "" if late == actual else "  (changed since the first read)"
+        print(f"    after {LATE_READ_SECONDS} s {show(late)}{changed}")
     return matched
 
 

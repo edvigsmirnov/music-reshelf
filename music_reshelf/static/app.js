@@ -34,10 +34,9 @@ const S = {
   status: null,
 };
 
-// ------------------------------------------------------------------ utils
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtDur = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`; };
-const fmtLong = (s) => { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; };
+const fmtLong = (s) => { const total = Math.round(s / 60), h = Math.floor(total / 60), m = total % 60; return h ? `${h} h ${m} min` : `${m} min`; };
 const ago = (t) => { if (!t) return "never"; const d = Date.now() / 1000 - t; if (d < 60) return "just now"; if (d < 3600) return `${Math.round(d / 60)} min ago`; if (d < 86400) return `${Math.round(d / 3600)} h ago`; return new Date(t * 1000).toLocaleDateString(); };
 const fmtTime = (t) => new Date(t * 1000).toLocaleString();
 const fold = (s) => String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -46,11 +45,18 @@ const img = (src, cls = "") => src ? `<img src="${esc(src)}" loading="lazy" alt=
 const typeBadge = (t) => t === "MUSIC_VIDEO_TYPE_OMV" ? `<span class="badge">video</span>` : t === "MUSIC_VIDEO_TYPE_UGC" ? `<span class="badge">upload</span>` : "";
 
 async function api(method, url, body) {
-  const r = await fetch(url, {
-    method,
-    headers: { "X-Reshelf-Token": TOKEN, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let r;
+  try {
+    r = await fetch(url, {
+      method,
+      headers: { "X-Reshelf-Token": TOKEN, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    // fetch fails without an answer only when the app's own server no longer runs
+    showStopped();
+    throw new Error("Music ReShelf is not running. Start it again, then reload this page.");
+  }
   let data = null;
   try { data = await r.json(); } catch { data = {}; }
   if (!r.ok) {
@@ -81,7 +87,6 @@ function toast(msg, err = false, action = null) {
 
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e), true); } };
 
-// ------------------------------------------------------------------ boot
 async function boot() {
   $("#brand").title = "Music ReShelf " + window.RESHELF.version;
   const st = await api("GET", "/api/status");
@@ -278,7 +283,6 @@ $("#auth-save").onclick = guard(async () => {
   } finally { $("#auth-save").disabled = false; }
 });
 
-// ------------------------------------------------------------------ playlists sidebar
 async function loadPlaylists(refresh) {
   S.playlists = await api("GET", "/api/playlists" + (refresh ? "?refresh=true" : ""));
   renderPlaylists();
@@ -329,7 +333,7 @@ $("#pl-sort").onchange = (e) => { sidebarPrefs.sort = e.target.value; saveSideba
 $("#pl-filter").oninput = (e) => { S.plFilter = e.target.value; renderPlaylists(); };
 $("#pl-refresh").onclick = guard(async () => {
   await loadPlaylists(true);
-  if (S.current) await openPlaylist(S.current.id, { refresh: true, keepSel: true });
+  if (S.current && !await openPlaylist(S.current.id, { refresh: true, keepSel: true })) return;
   toast("Reloaded from YouTube Music");
 });
 
@@ -387,14 +391,18 @@ $("#pl-list").addEventListener("drop", guard(async (e) => {
   }
 }));
 
-// ------------------------------------------------------------------ playlist view
 const CACHE_FRESH_SECONDS = 15;
 
+// A reply to an older open is dropped, so a slow one never replaces the playlist opened after it.
+// Returns whether it showed the playlist; a failure has already been shown as a toast.
+let openPlaylistRun = 0;
 async function openPlaylist(id, { refresh = false, keepSel = false } = {}) {
-  const data = await api("GET", `/api/playlists/${encodeURIComponent(id)}` + (refresh ? "?refresh=true" : "")).catch((e) => { toast(e.message, true); return null; });
-  if (!data) return;
-  showPlaylist(data, keepSel);
-  if (Date.now() / 1000 - (data.fetched_at || 0) > CACHE_FRESH_SECONDS) revalidatePlaylist();
+  const run = ++openPlaylistRun;
+  const playlist = await api("GET", `/api/playlists/${encodeURIComponent(id)}` + (refresh ? "?refresh=true" : "")).catch((e) => { if (run === openPlaylistRun) toast(e.message, true); return null; });
+  if (!playlist || run !== openPlaylistRun) return false;
+  showPlaylist(playlist, keepSel);
+  if (Date.now() / 1000 - (playlist.fetched_at || 0) > CACHE_FRESH_SECONDS) revalidatePlaylist();
+  return true;
 }
 
 const jobsActive = () => [...S.jobs.values()].some((j) => ["queued", "running"].includes(j.status));
@@ -409,14 +417,14 @@ async function revalidatePlaylist() {
   showPlaylist(fresh, true);
 }
 
-function showPlaylist(data, keepSel) {
-  const id = data.id;
+function showPlaylist(playlist, keepSel) {
+  const id = playlist.id;
   const prevScroll = S.current && S.current.id === id ? $("#table-wrap").scrollTop : 0;
   const switched = !S.current || S.current.id !== id;
   const before = S.current;
-  S.current = data;
+  S.current = playlist;
   if (switched) { S.filter = ""; $("#tr-filter").value = ""; S.viewSort = null; S.focusKey = null; }
-  const newKeyOf = switched ? null : rowKeyMapper(before.tracks, data.tracks);
+  const newKeyOf = switched ? null : rowKeyMapper(before.tracks, playlist.tracks);
   if (!keepSel || switched) S.sel.clear();
   else S.sel = new Set([...S.sel].map(newKeyOf).filter(Boolean));
   if (!switched && S.focusKey) S.focusKey = newKeyOf(S.focusKey);
@@ -426,7 +434,7 @@ function showPlaylist(data, keepSel) {
   localStorage.setItem("reshelf.last", id);
   if (switched) { sidebarPrefs.openedAt[id] = Date.now(); saveSidebarPrefs(); }
   const p = S.playlists.find((x) => x.id === id);
-  if (p) { p.count = data.tracks.length; p.owned = data.owned; }
+  if (p) { p.count = playlist.tracks.length; p.owned = playlist.owned; }
   renderPlaylists();
   renderPlaylist();
   $("#table-wrap").scrollTop = switched ? 0 : prevScroll;
@@ -548,21 +556,31 @@ function renderPlaylist() {
   renderRows();
 }
 
+// A long playlist renders the rows down to the scrolled-to part at once and adds the rest in chunks after
+// renderRows returns, so a filter keystroke never blocks the page for the whole table. renderRows reads no
+// layout: a read before the old rows are replaced would lay out the whole old table first.
+const FIRST_ROWS = 200;
+const ROW_CHUNK = 300;
+const MIN_ROW_HEIGHT_PX = 26;  // the compact row height in app.css; a lower value only renders more rows at once
+let rowRenderRun = 0;
+let rowsLeft = [];
+let tableScrollTop = 0;
+$("#table-wrap").addEventListener("scroll", (e) => { tableScrollTop = e.target.scrollTop; }, { passive: true });
+
 function renderRows() {
   const pl = S.current;
   const rows = visibleRows();
-  const html = rows.map(({ t, i, key }) => `
-    <tr class="row${S.sel.has(key) ? " sel" : ""}${S.focusKey === key ? " focus" : ""}${t.available ? "" : " unavail"}${S.pending.has(key) ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="true">
-      <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}></td>
-      <td class="c-n"><span class="n">${i + 1}</span><button class="play" tabindex="-1" title="Play in YouTube Music (new tab)">▶</button></td>
-      <td class="c-title"><div class="t-cell">${img(t.thumb)}<span class="t-title" title="${esc(t.title)}">${esc(t.title)}${t.explicit ? `<span class="badge e">E</span>` : ""}${typeBadge(t.videoType)}</span></div></td>
-      <td class="c-artist" title="${esc(t.artists)}">${esc(t.artists)}</td>
-      <td class="c-album" title="${esc(t.album)}">${esc(t.album)}</td>
-      <td class="c-year">${esc(t.year ?? "")}</td>
-      <td class="c-like">${heartCell(t, key)}</td>
-      <td class="c-dur">${t.duration ? fmtDur(t.duration) : ""}</td>
-    </tr>`).join("");
+  const firstCount = FIRST_ROWS + Math.ceil((tableScrollTop + innerHeight) / MIN_ROW_HEIGHT_PX);
+  const run = ++rowRenderRun;
+  rowsLeft = rows.slice(firstCount);
+  const html = rows.slice(0, firstCount).map(rowHtml).join("");
   $("#tbody").innerHTML = html || `<tr><td colspan="8" class="muted pad">${S.filter ? "No tracks match the filter." : "This playlist is empty. Search on the right and drag songs here."}</td></tr>`;
+  const appendChunk = () => {
+    if (run !== rowRenderRun || !rowsLeft.length) return;
+    $("#tbody").insertAdjacentHTML("beforeend", rowsLeft.splice(0, ROW_CHUNK).map(rowHtml).join(""));
+    setTimeout(appendChunk);
+  };
+  setTimeout(appendChunk);
   $$(".tracks th.sortable").forEach((th) => {
     const k = th.dataset.k;
     const on = S.viewSort && S.viewSort.key === k;
@@ -576,11 +594,35 @@ function renderRows() {
   updateSelbar(rows);
 }
 
+// Adds the rows renderRows has not added yet; call it before looking up or scrolling to a row by its key.
+function finishRows() {
+  if (rowsLeft.length) $("#tbody").insertAdjacentHTML("beforeend", rowsLeft.splice(0).map(rowHtml).join(""));
+}
+
+function rowHtml({ t, i, key }) {
+  return `
+    <tr class="row${S.sel.has(key) ? " sel" : ""}${S.focusKey === key ? " focus" : ""}${t.available ? "" : " unavail"}${S.pending.has(key) ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="true">
+      <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}></td>
+      <td class="c-n"><span class="n">${i + 1}</span><button class="play" tabindex="-1" title="Play in YouTube Music (new tab)">▶</button></td>
+      <td class="c-title"><div class="t-cell">${img(t.thumb)}<span class="t-title" title="${esc(t.title)}">${esc(t.title)}${t.explicit ? `<span class="badge e">E</span>` : ""}${typeBadge(t.videoType)}</span></div></td>
+      <td class="c-artist" title="${esc(t.artists)}">${esc(t.artists)}</td>
+      <td class="c-album" title="${esc(t.album)}">${esc(t.album)}</td>
+      <td class="c-year">${esc(t.year ?? "")}</td>
+      <td class="c-like">${heartCell(t, key)}</td>
+      <td class="c-dur">${t.duration ? fmtDur(t.duration) : ""}</td>
+    </tr>`;
+}
+
 function heartCell(t, key) {
   if (S.pending.get(key) === "rate") return `<span class="spinner" title="Updating the like on YouTube Music"></span>`;
   const liked = t.likeStatus === "LIKE";
   return `<button class="heart${liked ? " liked" : ""}" title="${liked ? "Unlike" : "Like"}">${liked ? "♥" : "♡"}</button>`;
 }
+
+// Toasts sit above the selection bar, which wraps to several rows in narrow windows.
+new ResizeObserver(([entry]) => {
+  document.body.style.setProperty("--selbar-h", `${entry.target.offsetHeight}px`);
+}).observe($("#selbar"));
 
 function updateSelbar(rows = visibleRows()) {
   const n = S.sel.size;
@@ -611,7 +653,7 @@ function syncSelClasses() {
 }
 
 $("#tr-filter").oninput = (e) => { S.filter = e.target.value; renderRows(); };
-$("#pl-reload").onclick = guard(async () => { await openPlaylist(S.current.id, { refresh: true, keepSel: true }); toast("Reloaded from YouTube Music"); });
+$("#pl-reload").onclick = guard(async () => { if (await openPlaylist(S.current.id, { refresh: true, keepSel: true })) toast("Reloaded from YouTube Music"); });
 
 $("#tracks thead").addEventListener("click", (e) => {
   const th = e.target.closest("th.sortable");
@@ -708,6 +750,7 @@ function moveFocus(key, extend) {
   }
   S.focusKey = keys[to];
   syncSelClasses();
+  finishRows();
   $(`#tbody tr.row[data-key="${CSS.escape(S.focusKey)}"]`)?.scrollIntoView({ block: "nearest" });
 }
 
@@ -773,7 +816,7 @@ const removeSelected = guard(async () => {
   const items = selectedEntries();
   if (!items.length) return;
   const what = items.length === 1 ? `“${items[0].t.title}”` : `${items.length} tracks`;
-  if (!await askConfirm({ title: `Remove ${what} from “${S.current.title}”?`, text: "A snapshot is saved first, so this can be undone from Snapshots.", ok: "Remove", danger: true })) return;
+  if (!await askConfirm({ title: `Remove ${what} from “${S.current.title}”?`, text: "A snapshot is saved first, so this can be undone from History.", ok: "Remove", danger: true })) return;
   items.forEach((r) => S.pending.set(r.key, "remove"));
   renderRows();
   await submit(api("POST", "/api/ops/remove", { items: { [S.current.id]: items.map((r) => r.t.setVideoId) }, label: `Remove ${what}` }));
@@ -819,7 +862,6 @@ $("#sort-select").onchange = guard(async (e) => {
   renderRows();
 });
 
-// ------------------------------------------------------------------ transfers
 async function transfer(mode, d, target, position, allowDuplicates = false) {
   if (mode === "move") {
     return submit(api("POST", "/api/ops/move", { source: d.source, setVideoIds: d.refs, target, position, allowDuplicates }));
@@ -882,13 +924,15 @@ function transferDialog(mode) {
   $("#tg-filter").focus();
   $("#tg-list").onclick = (e) => { const p = e.target.closest(".pick"); if (!p) return; chosen = p.dataset.id; $("#tg-go").disabled = false; draw(); };
   $("#tg-list").ondblclick = (e) => { if (e.target.closest(".pick")) $("#tg-go").click(); };
-  $("#tg-new").onclick = () => newPlaylistDialog((id) => { closeModal(); transfer(mode, d, id, { type: "end" }); });
+  const start = async (target, position, dupes = false) => {
+    closeModal();
+    if (mode === "move") { d.keys.forEach((k) => S.pending.set(k, "move")); renderRows(); }
+    await transfer(mode, d, target, position, dupes);
+  };
+  $("#tg-new").onclick = () => newPlaylistDialog((id) => start(id, { type: "end" }));
   $("#tg-go").onclick = guard(async () => {
     const position = { type: $("input[name=pos]:checked").value };
-    const dupes = $("#tg-dupes").checked;
-    closeModal();
-    if (mode === "move") d.keys.forEach((k) => S.pending.set(k, "move")), renderRows();
-    await transfer(mode, d, chosen, position, dupes);
+    await start(chosen, position, $("#tg-dupes").checked);
   });
 }
 
@@ -912,12 +956,11 @@ function newPlaylistDialog(onCreated) {
       await loadPlaylists(false);
       if (!S.playlists.some((p) => p.id === id)) { S.playlists.splice(1, 0, { id, title, count: 0, owned: true }); renderPlaylists(); }
       toast(`Created “${title}”`);
-      if (onCreated) onCreated(id); else { closeModal(); openPlaylist(id); }
+      if (onCreated) await onCreated(id); else { closeModal(); openPlaylist(id); }
     } finally { const b = $("#np-go"); if (b) b.disabled = false; }
   });
 }
 
-// ------------------------------------------------------------------ drag & drop (tracks table)
 function setDrag(e, payload) {
   S.drag = payload;
   document.body.classList.add("dragging");
@@ -1013,7 +1056,6 @@ async function dragVideoIds(d) {
   return (await albumTracks(d.albumKey)).map((t) => t.videoId);
 }
 
-// ------------------------------------------------------------------ add-music panel
 function setPanelOpen(open) {
   $("#layout").classList.toggle("no-panel", !open);
   $("#btn-panel").setAttribute("aria-pressed", String(open));
@@ -1030,7 +1072,6 @@ function setCompactRows(compact) {
 $("#btn-compact").onclick = () => setCompactRows(!$("#tracks").classList.contains("compact"));
 setCompactRows(localStorage.getItem("reshelf.compact") === "1");
 
-// ------------------------------------------------------------------ panel widths
 const PANEL_WIDTHS = {
   sidebar: { cssVar: "--sidebar-w", min: 180, max: 520 },
   panel: { cssVar: "--panel-w", min: 260, max: 760 },
@@ -1090,13 +1131,18 @@ $("#search-form").onsubmit = (e) => { e.preventDefault(); runSearch(); };
 // Panel items by key: search results by their index, artist releases by their browseId.
 const searchCache = new Map();
 let searchResults = [];   // the last search's results, shown again when leaving an artist's discography
+// Search and discography share the panel: only the reply to the newest of them fills it.
+let panelRun = 0;
 
 const runSearch = guard(async () => {
   const q = $("#search-q").value.trim();
   if (!q) return;
+  const run = ++panelRun;
   S.artist = null;
   $("#results").innerHTML = `<div class="pad muted">Searching…</div>`;
-  searchResults = await api("GET", `/api/search?q=${encodeURIComponent(q)}&kind=${S.searchKind}`);
+  const results = await api("GET", `/api/search?q=${encodeURIComponent(q)}&kind=${S.searchKind}`);
+  if (run !== panelRun) return;
+  searchResults = results;
   searchCache.clear();
   renderSearchResults();
 });
@@ -1114,7 +1160,6 @@ function albumItemHtml(key, r, sub) {
     </div><div class="r-album-tracks" id="alb-${esc(key)}" hidden></div>`;
 }
 
-// ------------------------------------------------------------------ in-playlist state of panel tracks
 // Matching uses the server's songKey, so the panel and the duplicate finder agree on "same song".
 let indexedPlaylist = null;
 let playlistIndex = null;
@@ -1229,7 +1274,6 @@ async function expandRelease(key) {
   updatePanelMarks();
 }
 
-// ------------------------------------------------------------------ artist discography
 const RELEASE_TYPES = [["all", "All"], ["Album", "Albums"], ["EP", "EPs"], ["Single", "Singles"]];
 const RELEASE_TYPE_ORDER = { Album: 0, EP: 1, Single: 2 };
 const ARTIST_MAX_AGE_SECONDS = 24 * 3600;
@@ -1238,8 +1282,10 @@ const discoPrefs = Object.assign({ type: "all", newestFirst: true, unfolded: fal
 const saveDiscoPrefs = () => localStorage.setItem("reshelf.disco", JSON.stringify(discoPrefs));
 
 const openArtist = guard(async (channelId, { refresh = false } = {}) => {
+  const run = ++panelRun;
   if (!refresh) $("#results").innerHTML = `<div class="pad muted">Loading discography…</div>`;
   const artist = await api("GET", `/api/artists/${encodeURIComponent(channelId)}${refresh ? "?refresh=true" : ""}`);
+  if (run !== panelRun) return;
   S.artist = artist;
   renderArtist();
   if (!refresh && Date.now() / 1000 - artist.fetched_at > ARTIST_MAX_AGE_SECONDS) openArtist(channelId, { refresh: true });
@@ -1354,7 +1400,7 @@ $("#results").addEventListener("click", (e) => {
   const control = e.target.closest("[data-disco]");
   if (!control) return;
   const action = control.dataset.disco;
-  if (action === "back") { S.artist = null; releaseLoadRun++; return renderSearchResults(); }
+  if (action === "back") { S.artist = null; releaseLoadRun++; panelRun++; return renderSearchResults(); }
   if (action === "refresh") return openArtist(S.artist.browseId, { refresh: true });
   if (action === "addmissing") return guard(addTracksToCurrent)(allMissingTracks(), `missing songs of ${S.artist.name}`);
   if (action === "order") discoPrefs.newestFirst = !discoPrefs.newestFirst;
@@ -1425,7 +1471,6 @@ $("#results").addEventListener("dragstart", (e) => {
   setDrag(e, { kind: "tracks", videoIds: [r.videoId], label: `“${r.title}”` });
 });
 
-// ------------------------------------------------------------------ jobs
 async function submit(promise) {
   let job;
   try { job = await promise; } catch (e) { S.pending.clear(); if (S.current) renderRows(); throw e; }
@@ -1530,7 +1575,6 @@ $("#dock").addEventListener("click", guard(async (e) => {
   if (d) { S.jobs.delete(+d.dataset.dismiss); renderDock(); }
 }));
 
-// ------------------------------------------------------------------ modal helpers
 function openModal(html, cls = "") {
   // fresh element each time so listeners from a previous dialog can't fire again
   const old = $("#modal");
@@ -1575,7 +1619,6 @@ function askConfirm({ title, text = "", ok = "OK", danger = false }) {
   });
 }
 
-// ------------------------------------------------------------------ duplicates
 $("#btn-dupes").onclick = () => {
   const editable = S.playlists.filter(isEditable);
   openModal(`
@@ -1673,7 +1716,6 @@ function showDupesResult(res) {
   });
 }
 
-// ------------------------------------------------------------------ history / backup
 function historyAction(op) {
   if (op.undoneBy) return `<span class="muted small">Undone</span>`;
   if (!op.undo) return `<span class="muted small" title="It took no snapshot, or its snapshot is no longer kept">—</span>`;
@@ -1770,6 +1812,10 @@ async function quitApp() {
     toast(e.message || String(e), true);
     return;
   }
+  showStopped();
+}
+
+function showStopped() {
   clearTimeout(S.pollTimer);
   S.jobs.clear();
   $("#stopped").hidden = false;
@@ -1788,14 +1834,16 @@ $("#btn-backup").onclick = guard(async () => {
   await submit(api("POST", "/api/backup"));
 });
 
-// ------------------------------------------------------------------ find in library (cache)
 let findTimer = null;
+let findRun = 0;  // each keystroke drops the replies still on their way
 $("#find").addEventListener("input", (e) => {
   clearTimeout(findTimer);
+  const run = ++findRun;
   const q = e.target.value.trim();
   if (q.length < 2) { $("#find-results").hidden = true; return; }
   findTimer = setTimeout(guard(async () => {
     const { songs, unloaded } = await api("GET", `/api/find?q=${encodeURIComponent(q)}`);
+    if (run !== findRun) return;
     const box = $("#find-results");
     box.hidden = false;
     // one row per song; each playlist entry of it is a link that opens the playlist at that track
@@ -1815,6 +1863,7 @@ $("#find-results").addEventListener("click", guard(async (e) => {
   S.sel.clear(); S.sel.add(row.dataset.key);
   S.filter = ""; $("#tr-filter").value = "";
   renderRows();
+  finishRows();
   const tr = $(`#tbody tr[data-key="${CSS.escape(row.dataset.key)}"]`);
   if (tr) tr.scrollIntoView({ block: "center" });
 }));

@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import threading
@@ -51,8 +52,6 @@ def pypi_answer(body: bytes):
     return urlopen
 
 
-# ------------------------------------------------------------------ fetch_latest_version
-
 def test_fetch_latest_version_reads_info_version_from_pypi(monkeypatch):
     urlopen = pypi_answer(json.dumps({"info": {"version": "1.4.2"}}).encode())
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -70,6 +69,16 @@ def test_fetch_latest_version_with_odd_answer_raises_value_error(monkeypatch, bo
         fetch_latest_version()
 
 
+def test_fetch_latest_version_with_cut_off_answer_raises_os_error(monkeypatch):
+    def urlopen(request, timeout):
+        raise http.client.IncompleteRead(b'{"info": {"vers', 985)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(OSError, match="broken answer from PyPI"):
+        fetch_latest_version()
+
+
 def test_fetch_latest_version_when_project_missing_raises_os_error(monkeypatch):
     def urlopen(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
@@ -79,8 +88,6 @@ def test_fetch_latest_version_when_project_missing_raises_os_error(monkeypatch):
     with pytest.raises(OSError):
         fetch_latest_version()
 
-
-# ------------------------------------------------------------------ UpdateCheck
 
 @pytest.mark.parametrize("latest, current, expected", [
     ("1.0.0", "0.9.0", "1.0.0"),
@@ -115,7 +122,8 @@ def test_failed_check_keeps_release_known_before(tmp_path, error):
 
 def test_failed_check_waits_a_day_before_asking_again(tmp_path):
     state = tmp_path / "update-check.json"
-    UpdateCheck(state, current="1.0.0", fetch=fails_with(urllib.error.URLError("offline")), now=lambda: NOW).check_if_due()
+    offline = fails_with(urllib.error.URLError("offline"))
+    UpdateCheck(state, current="1.0.0", fetch=offline, now=lambda: NOW).check_if_due()
     fetch = answers("2.0.0")
 
     UpdateCheck(state, current="1.0.0", fetch=fetch, now=lambda: NOW + DAY - 1).check_if_due()
@@ -168,8 +176,6 @@ def test_check_if_due_when_state_cannot_be_saved_keeps_running(tmp_path):
 def test_upgrade_command_matches_install_kind(prefix, command):
     assert upgrade_command(prefix) == command
 
-
-# ------------------------------------------------------------------ server and command line
 
 def status_of(app):
     client = TestClient(app)

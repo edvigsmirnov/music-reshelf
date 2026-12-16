@@ -74,6 +74,7 @@ def test_insert_block():
     ("Karma Police", "KARMA POLICE [HD]"),
     ("Get Lucky", "Get Lucky (feat. Pharrell Williams)"),
     ("Get Lucky", "Get Lucky ft. Pharrell"),
+    ("Without Me", "Without Me (with Halsey)"),
     ("Pyat Minut", "Pyat' Minut"),
     ("Jóga", "Joga (Official Music Video)"),
 ])
@@ -86,6 +87,8 @@ def test_norm_title_same(a, b):
     ("Creep", "Creep (Acoustic)"),
     ("One More Time", "One More Time (Remix)"),
     ("Childhood", "Child"),
+    ("Stay", "Stay With Me"),
+    ("Dancing", "Dancing with Myself"),
 ])
 def test_norm_title_different(a, b):
     assert norm_title(a) != norm_title(b)

@@ -4,6 +4,8 @@ shaped like the ones ytmusicapi 1.12 returns."""
 import json
 
 import pytest
+import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 from ytmusicapi.exceptions import YTMusicServerError
 
 from music_reshelf.backend import AuthError, BackendError, YTMBackend, setup_browser_auth, track_from_ytm
@@ -85,7 +87,8 @@ def test_track_normalisation():
     assert track_from_ytm({"videoId": "v", "title": "x", "album": None, "artists": None}).album == ""
 
 
-@pytest.mark.parametrize("item, status", [({"likeStatus": "LIKE"}, "LIKE"), ({"likeStatus": "INDIFFERENT"}, "INDIFFERENT"),
+@pytest.mark.parametrize("item, status", [({"likeStatus": "LIKE"}, "LIKE"),
+                                          ({"likeStatus": "INDIFFERENT"}, "INDIFFERENT"),
                                           ({}, ""), ({"likeStatus": None}, "")])
 def test_track_like_status_is_read_from_entry_and_empty_when_missing(item, status):
     assert track_from_ytm({"videoId": "v", "title": "x", **item}).likeStatus == status
@@ -158,6 +161,36 @@ def test_retry_on_server_error_then_success(backend, monkeypatch):
     assert n["i"] == 2
 
 
+def test_write_is_not_repeated_when_connection_breaks_after_sending(backend, monkeypatch):
+    playlist = []
+
+    def add_then_drop_connection(pid, ids, duplicates=False):
+        playlist.extend(ids)
+        raise requests.exceptions.ConnectionError("Connection aborted: RemoteDisconnected")
+
+    monkeypatch.setattr(backend.yt, "add_playlist_items", add_then_drop_connection)
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
+    with pytest.raises(BackendError, match="may have applied it"):
+        backend.add("PL1", ["a"], allow_duplicates=True)
+    assert playlist == ["a"]
+
+
+def test_write_is_retried_when_no_connection_was_made(backend, monkeypatch):
+    n = {"i": 0}
+
+    def refused_once(pid, items):
+        n["i"] += 1
+        if n["i"] < 2:
+            refused = NewConnectionError(None, "Failed to establish a new connection: Connection refused")
+            raise requests.exceptions.ConnectionError(MaxRetryError(None, "/browse/edit_playlist", refused))
+        return "STATUS_SUCCEEDED"
+
+    monkeypatch.setattr(backend.yt, "remove_playlist_items", refused_once)
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
+    backend.remove("PL1", [("a", "S1")])
+    assert n["i"] == 2
+
+
 def test_auth_errors_are_not_retried(backend, monkeypatch):
     n = {"i": 0}
 
@@ -169,6 +202,20 @@ def test_auth_errors_are_not_retried(backend, monkeypatch):
     with pytest.raises(AuthError):
         backend.move("PL1", [("S1", "S2")])
     assert n["i"] == 1
+
+
+def test_unreachable_youtube_music_gives_plain_message(backend, monkeypatch):
+    import requests
+
+    def offline(*a, **k):
+        raise requests.exceptions.ConnectionError(
+            "HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: /browse?key=K")
+
+    monkeypatch.setattr(backend.yt, "get_playlist", offline)
+    monkeypatch.setattr("music_reshelf.backend.time.sleep", lambda s: None)
+    with pytest.raises(BackendError) as raised:
+        backend.get_playlist("PL1")
+    assert str(raised.value) == "Can't reach YouTube Music (ConnectionError). Check your connection and try again."
 
 
 def test_move_sends_every_move_in_order_in_one_request(backend, monkeypatch):
@@ -278,16 +325,17 @@ CURL_CMD = r"""curl ^"https://music.youtube.com/youtubei/v1/browse?prettyPrint=f
   --data-raw ^"^{^\^"context^\^":1^}^\""""
 
 
-@pytest.mark.parametrize("curl", [CURL_BASH, CURL_CMD])
-def test_headers_from_curl(curl):
+@pytest.mark.parametrize("curl, cookie", [
+    (CURL_BASH, "SID=abc; __Secure-3PAPISID=xyz123; HSID=foo"),
+    (CURL_CMD, "SID=abc; __Secure-3PAPISID=xyz123; PREF=f6=40000000&tz=Europe.Berlin"),
+])
+def test_headers_from_curl(curl, cookie):
     from music_reshelf.backend import headers_from_curl
     raw = headers_from_curl(curl)
     hdr = dict(line.split(": ", 1) for line in raw.splitlines())
     assert hdr["authorization"].startswith("SAPISIDHASH 1700000000_abc")
-    assert "__Secure-3PAPISID=xyz123" in hdr["cookie"]
+    assert hdr["cookie"] == cookie
     assert hdr["x-goog-authuser"] == "0"
-    if curl is CURL_CMD:
-        assert "PREF=f6=40000000&tz=Europe.Berlin" in hdr["cookie"]
 
 
 def test_setup_from_curl(tmp_path):

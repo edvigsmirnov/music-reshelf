@@ -112,8 +112,6 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
             raise HTTPException(401, st.auth_error or "Not signed in")
         return st.lib
 
-    # ---------------------------------------------------------------- page
-
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         html = (STATIC / "index.html").read_text(encoding="utf-8")
@@ -124,8 +122,6 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
                                        "connect-src 'self'; frame-ancestors 'none'"})
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
-
-    # ---------------------------------------------------------------- auth
 
     @app.get("/api/status")
     def status() -> dict[str, Any]:
@@ -176,8 +172,6 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
     def auth_cookie(cookie: str = Body(...), authuser: int = Body(0)) -> dict[str, Any]:
         return replace_credentials(lambda: signin.sign_in_with_cookie(cfg.auth_file, cookie, authuser))
 
-    # ---------------------------------------------------------------- reads
-
     @app.get("/api/playlists")
     def playlists(refresh: bool = False) -> list[dict[str, Any]]:
         return lib().playlists(refresh)
@@ -209,8 +203,6 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
     @app.get("/api/find")
     def find(q: str) -> dict[str, Any]:
         return lib().find_in_cache(q)
-
-    # ---------------------------------------------------------------- edits (jobs)
 
     def _job(j: Any) -> dict[str, Any]:
         return j.public()
@@ -264,8 +256,6 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
         if path.parent != cfg.backup_dir.resolve() or not path.is_file():
             raise HTTPException(404)
         return FileResponse(path, filename=name, media_type="application/json")
-
-    # ---------------------------------------------------------------- snapshots / jobs / log
 
     @app.get("/api/snapshots")
     def snapshots(playlist: str | None = None) -> list[dict[str, Any]]:

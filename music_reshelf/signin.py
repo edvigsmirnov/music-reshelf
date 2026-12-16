@@ -137,7 +137,8 @@ def _hint(browser: str) -> str:
             return f"{LABELS.get(browser, browser)} on Windows locks its cookies against other programs. " \
                    f"Sign in with Firefox, {fallback}"
         if sys.platform == "darwin":
-            return f"Allow the Keychain prompt (\"{LABELS.get(browser, browser)} Safe Storage\") and try again, {fallback}"
+            return f"Allow the Keychain prompt (\"{LABELS.get(browser, browser)} Safe Storage\") " \
+                   f"and try again, {fallback}"
         return f"Unlock your keyring (GNOME Keyring or KWallet) and try again, {fallback}"
     return f"Try another browser, {fallback}"
 
@@ -218,7 +219,6 @@ def sign_in_with_cookie(auth_file: Path, cookie: str, authuser: int = 0) -> None
     if not pairs or len(cookie) > MAX_COOKIE_LENGTH or not all(_is_cookie_pair(p) for p in pairs):
         raise AuthError("The YouTube cookie is malformed - sign in again")
     setup_browser_auth(auth_file, headers_from_cookie("; ".join(pairs), authuser))
-
 
 
 def _is_cookie_pair(pair: str) -> bool:

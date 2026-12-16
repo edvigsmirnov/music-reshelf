@@ -84,11 +84,11 @@ class Store:
 
     def _add_missing_columns(self) -> None:
         for table, column, decl in ADDED_COLUMNS:
-            existing = {r["name"] for r in self._q(f"PRAGMA table_info({table})")}
+            existing = {r["name"] for r in self._query(f"PRAGMA table_info({table})")}
             if column not in existing:
-                self._q(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                self._query(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
-    def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+    def _query(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
@@ -102,8 +102,6 @@ class Store:
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-
-    # ------------------------------------------------------------ playlists
 
     def save_playlist_list(self, items: list[PlaylistInfo]) -> None:
         def tx(db: sqlite3.Connection) -> None:
@@ -126,11 +124,11 @@ class Store:
         self._tx(tx)
 
     def playlist_list(self) -> list[dict[str, Any]]:
-        rows = self._q("SELECT id,title,count,owned,thumb,fetched_at FROM playlists ORDER BY position")
+        rows = self._query("SELECT id,title,count,owned,thumb,fetched_at FROM playlists ORDER BY position")
         return [dict(r) | {"owned": None if r["owned"] is None else bool(r["owned"])} for r in rows]
 
     def playlists_fetched_at(self) -> float | None:
-        r = self._q("SELECT v FROM meta WHERE k='playlists_at'")
+        r = self._query("SELECT v FROM meta WHERE k='playlists_at'")
         return float(r[0][0]) if r else None
 
     def save_playlist(self, pl: Playlist) -> None:
@@ -149,15 +147,15 @@ class Store:
         self._tx(tx)
 
     def cached_playlist(self, pid: str) -> Playlist | None:
-        head = self._q("SELECT id,title,owned,fetched_at FROM playlists WHERE id=?", (pid,))
+        head = self._query("SELECT id,title,owned,fetched_at FROM playlists WHERE id=?", (pid,))
         if not head or head[0]["fetched_at"] is None:
             return None
-        rows = self._q("SELECT data FROM tracks WHERE playlist_id=? ORDER BY pos", (pid,))
+        rows = self._query("SELECT data FROM tracks WHERE playlist_id=? ORDER BY pos", (pid,))
         return Playlist(id=pid, title=head[0]["title"], owned=bool(head[0]["owned"]),
                         tracks=[Track.from_dict(json.loads(r[0])) for r in rows])
 
     def fetched_at(self, pid: str) -> float | None:
-        r = self._q("SELECT fetched_at FROM playlists WHERE id=?", (pid,))
+        r = self._query("SELECT fetched_at FROM playlists WHERE id=?", (pid,))
         return r[0][0] if r else None
 
     def set_like_status(self, video_ids: list[str], status: str) -> None:
@@ -165,23 +163,18 @@ class Store:
         if not video_ids:
             return
         marks = ",".join("?" * len(video_ids))
-        self._q(f"UPDATE tracks SET data=json_set(data, '$.likeStatus', ?) "
-                f"WHERE json_extract(data, '$.videoId') IN ({marks})", (status, *video_ids))
-
-    def forget_playlist(self, pid: str) -> None:
-        self._tx(lambda db: (db.execute("DELETE FROM tracks WHERE playlist_id=?", (pid,)),
-                             db.execute("UPDATE playlists SET fetched_at=NULL WHERE id=?", (pid,))))
-
-    # ------------------------------------------------------------ albums
+        self._query(f"UPDATE tracks SET data=json_set(data, '$.likeStatus', ?) "
+                    f"WHERE json_extract(data, '$.videoId') IN ({marks})", (status, *video_ids))
 
     def save_album(self, album: Album) -> None:
-        self._q("INSERT OR REPLACE INTO albums(id,year,release_type,video_ids,fetched_at,data) VALUES(?,?,?,?,?,?)",
-                (album.browseId, album.year, album.releaseType,
-                 json.dumps([t.videoId for t in album.tracks]), time.time(), json.dumps(album.to_dict())))
+        self._query("INSERT OR REPLACE INTO albums(id,year,release_type,video_ids,fetched_at,data) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (album.browseId, album.year, album.releaseType,
+                     json.dumps([t.videoId for t in album.tracks]), time.time(), json.dumps(album.to_dict())))
 
     def cached_album(self, album_id: str) -> Album | None:
         """The album with its tracks, or None when it was never saved with its tracks."""
-        r = self._q("SELECT data FROM albums WHERE id=? AND data IS NOT NULL", (album_id,))
+        r = self._query("SELECT data FROM albums WHERE id=? AND data IS NOT NULL", (album_id,))
         return Album.from_dict(json.loads(r[0][0])) if r else None
 
     def cached_albums(self, ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -189,25 +182,21 @@ class Store:
         if not ids:
             return {}
         marks = ",".join("?" * len(ids))
-        rows = self._q(f"SELECT id,year,release_type,video_ids FROM albums WHERE id IN ({marks})", tuple(ids))
+        rows = self._query(f"SELECT id,year,release_type,video_ids FROM albums WHERE id IN ({marks})", tuple(ids))
         return {r["id"]: {"year": r["year"], "releaseType": r["release_type"],
                           "videoIds": json.loads(r["video_ids"])} for r in rows}
-
-    # ------------------------------------------------------------ artists
 
     def save_artist(self, artist: Artist) -> float:
         """Caches the artist; returns the fetch time it was saved with."""
         fetched_at = time.time()
-        self._q("INSERT OR REPLACE INTO artists(id,data,fetched_at) VALUES(?,?,?)",
-                (artist.browseId, json.dumps(artist.to_dict()), fetched_at))
+        self._query("INSERT OR REPLACE INTO artists(id,data,fetched_at) VALUES(?,?,?)",
+                    (artist.browseId, json.dumps(artist.to_dict()), fetched_at))
         return fetched_at
 
     def cached_artist(self, artist_id: str) -> tuple[Artist, float] | None:
         """The artist and when it was fetched, or None when it was never fetched."""
-        r = self._q("SELECT data,fetched_at FROM artists WHERE id=?", (artist_id,))
+        r = self._query("SELECT data,fetched_at FROM artists WHERE id=?", (artist_id,))
         return (Artist.from_dict(json.loads(r[0]["data"])), r[0]["fetched_at"]) if r else None
-
-    # ------------------------------------------------------------ snapshots
 
     def snapshot(self, pl: Playlist, reason: str) -> int:
         def tx(db: sqlite3.Connection) -> int:
@@ -229,15 +218,13 @@ class Store:
                "  FROM oplog, json_each(oplog.detail,'$.snapshots') j GROUP BY snapshot_id) taken"
                " ON taken.snapshot_id = s.id "
                + ("WHERE s.playlist_id=? " if pid else "") + "ORDER BY s.id DESC LIMIT 300")
-        return [dict(r) for r in self._q(sql, (pid,) if pid else ())]
+        return [dict(r) for r in self._query(sql, (pid,) if pid else ())]
 
     def get_snapshot(self, sid: int) -> tuple[str, list[Track]]:
-        r = self._q("SELECT playlist_id,tracks FROM snapshots WHERE id=?", (sid,))
+        r = self._query("SELECT playlist_id,tracks FROM snapshots WHERE id=?", (sid,))
         if not r:
             raise KeyError(sid)
         return r[0][0], [Track.from_dict(d) for d in json.loads(r[0][1])]
-
-    # ------------------------------------------------------------ oplog
 
     def log(self, kind: str, summary: str, status: str, detail: dict[str, Any] | None = None) -> int:
         """Records a finished operation and returns its id. `detail` keys read back by `history`:
@@ -252,22 +239,23 @@ class Store:
     def history(self, limit: int = 200) -> list[dict[str, Any]]:
         """Newest operations first, each with `playlists`, `undo` and `undoneBy`.
 
-        `playlists` lists the ids of the playlists it changed (empty for a rating change). `undo` is what reverses it, or None: {"type": "restore", "snapshots": [...]} when every snapshot it
-        took is still kept, else {"type": "rate", "rating": inverse rating, "videoIds": [...]}.
+        `playlists` lists the ids of the playlists it changed (empty for a rating change). `undo` is what
+        reverses it, or None: {"type": "restore", "snapshots": [...]} when every snapshot it took is still
+        kept, else {"type": "rate", "rating": inverse rating, "videoIds": [...]}.
         `undoneBy` is the id of the operation that undid it, or None."""
-        rows = self._q("SELECT id,ts,kind,summary,status,detail FROM oplog ORDER BY id DESC LIMIT ?", (limit,))
+        rows = self._query("SELECT id,ts,kind,summary,status,detail FROM oplog ORDER BY id DESC LIMIT ?", (limit,))
         return self._with_undo(rows)
 
     def op(self, op_id: int) -> dict[str, Any]:
         """One operation as `history` gives it; KeyError when there is none."""
-        rows = self._q("SELECT id,ts,kind,summary,status,detail FROM oplog WHERE id=?", (op_id,))
+        rows = self._query("SELECT id,ts,kind,summary,status,detail FROM oplog WHERE id=?", (op_id,))
         if not rows:
             raise KeyError(op_id)
         return self._with_undo(rows)[0]
 
     def _with_undo(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
-        kept = {r["id"] for r in self._q("SELECT id FROM snapshots")}
-        undone_by = {r["undoes"]: r["id"] for r in self._q(
+        kept = {r["id"] for r in self._query("SELECT id FROM snapshots")}
+        undone_by = {r["undoes"]: r["id"] for r in self._query(
             "SELECT id, json_extract(detail, '$.undoes') AS undoes FROM oplog WHERE undoes IS NOT NULL")}
         out = []
         for r in rows:

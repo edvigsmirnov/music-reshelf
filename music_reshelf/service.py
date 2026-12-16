@@ -4,7 +4,7 @@ Safety rules followed by every edit:
   1. read the playlist fresh from YouTube Music (never edit based on the cache)
   2. snapshot it locally (restorable from the UI)
   3. edit in small, paced steps; cancellable between steps
-  4. read it back and verify the result; re-plan once more if it drifted
+  4. read it back and verify the result; a reorder that drifted re-plans, up to three passes in all
 """
 
 from __future__ import annotations
@@ -60,8 +60,6 @@ class Library:
         self.store = store
         self.jobs = jobs
         self.cfg = cfg
-
-    # ================================================================== reads
 
     def playlists(self, refresh: bool = False) -> list[dict[str, Any]]:
         if refresh or self.store.playlists_fetched_at() is None:
@@ -174,8 +172,6 @@ class Library:
             pass  # list refresh can lag behind creation; not fatal
         return pid
 
-    # ======================================================= core primitives
-
     def _reorder(self, job: Job, pid: str, desired: Callable[[Playlist], list[str]],
                  pl: Playlist | None = None, max_passes: int = 3) -> Playlist:
         """Move entries until the playlist matches desired(playlist)."""
@@ -197,20 +193,21 @@ class Library:
                 chunk = moves[start:start + batch]
                 self.backend.move(pid, chunk)
                 job.progress(done=job.done + len(chunk))
-            pl = self._read_back(pid, want)
+            pl = self._read_back(pid, lambda p: _ids(p) == want)
         pl = self._fresh(pid)
         if _ids(pl) != reconcile_target(_ids(pl), desired(pl)):
             raise OpError("Order could not be verified after several passes - check the playlist; "
                           "a snapshot from before the change is available.")
         return pl
 
-    def _read_back(self, pid: str, want: list[str]) -> Playlist:
-        """Fresh read of `pid` after an edit. Reads can show the old order for a few seconds, so it reads again
-        until the order is `want` or the backend's read lag has passed; then it returns the last read."""
+    def _read_back(self, pid: str, shows_edit: Callable[[Playlist], bool]) -> Playlist:
+        """Fresh read of `pid` after an edit. Reads can show the playlist from before the edit for a few seconds,
+        so it reads again until `shows_edit(playlist)` holds or the backend's read lag has passed; then it returns
+        the last read."""
         deadline = time.monotonic() + self.backend.read_lag_seconds
         while True:
             pl = self._fresh(pid)
-            if _ids(pl) == want or time.monotonic() >= deadline:
+            if shows_edit(pl) or time.monotonic() >= deadline:
                 return pl
             time.sleep(1.0)
 
@@ -242,7 +239,11 @@ class Library:
             added += [s for _, s in res]
             job.step()
 
-        after = self._fresh(pid)
+        def shows_added(p: Playlist) -> bool:
+            new_entries = set(_ids(p)) - before_ids
+            return len(new_entries) >= len(to_add) and set(added) <= new_entries
+
+        after = self._read_back(pid, shows_added)
         if len(added) != len(to_add) or not set(added) <= set(_ids(after)):
             # response didn't map every id - derive the new entries from the diff instead
             added = [s for s in _ids(after) if s not in before_ids]
@@ -260,8 +261,6 @@ class Library:
         final = self._reorder(job, pid, lambda p: insert_block(_ids(p), block, anchor, top=ptype == "top"),
                               pl=after)
         return added, skipped, final
-
-    # ============================================================ jobs
 
     def add_tracks(self, target: str, video_ids: list[str], pos: Position | None,
                    allow_dupes: bool = False, label: str = "") -> Job:
@@ -281,7 +280,7 @@ class Library:
 
     def copy_entries(self, source: str, set_ids: list[str], target: str, pos: Position | None,
                      allow_dupes: bool = False) -> Job:
-        """Copy entries of `source` (identified by setVideoId, or by 'idx:N' for read-only lists)."""
+        """Copy entries of `source`, identified as `_resolve_video_ids` reads its refs."""
         def run(job: Job) -> dict[str, Any]:
             src = self._fresh(source)
             vids = self._resolve_video_ids(src, set_ids)
@@ -321,8 +320,9 @@ class Library:
                 job.progress(total=job.total + 1, message=f"Removing {len(to_remove)} from “{src.title}”")
                 self.backend.remove(source, to_remove)
                 job.step()
-                after = self._fresh(source)
-                left = {s for _, s in to_remove} & set(_ids(after))
+                removed_ids = {s for _, s in to_remove}
+                after = self._read_back(source, lambda p: not removed_ids & set(_ids(p)))
+                left = removed_ids & set(_ids(after))
                 if left:
                     raise OpError(f"{len(left)} track(s) were copied but could not be removed from the source")
             msg = f"Moved {len(to_remove)} from “{src.title}” to “{tgt.title}”" + (
@@ -364,7 +364,7 @@ class Library:
                 if pairs:
                     self._snapshot(job, pl, f"before removing {len(pairs)}")
                     self.backend.remove(pid, pairs)
-                    after = self._fresh(pid)
+                    after = self._read_back(pid, lambda p: not want & set(_ids(p)))
                     left = want & set(_ids(after))
                     if left:
                         raise OpError(f"{len(left)} track(s) still in “{pl.title}” after removal")
@@ -574,11 +574,10 @@ class Library:
         job.step()
         # 4. restore order
         order = [m for m in mapping if m]
-        self._reorder(job, pid, lambda p: order)
+        restored = self._read_back(pid, lambda p: set(_ids(p)) == set(order))
+        self._reorder(job, pid, lambda p: order, pl=restored)
         job.touched.add(pid)
         return pl.title, {"removed": len(extras), "readded": len(readd), "lost": len(lost)}
-
-    # ======================================================= duplicates
 
     def scan_duplicates(self, pids: list[str] | None, scope: str = "within", fuzzy: bool = True,
                         max_age_s: float = 3600) -> Job:
@@ -604,8 +603,6 @@ class Library:
 
         return self.jobs.submit("dupes", "Find duplicates", run)
 
-    # ======================================================= backup
-
     def backup(self) -> Job:
         def run(job: Job) -> dict[str, Any]:
             plist = self.playlists(refresh=True)
@@ -626,11 +623,9 @@ class Library:
 
         return self.jobs.submit("backup", "Backup all playlists", run)
 
-    # ------------------------------------------------------------ helpers
-
     @staticmethod
     def _resolve_video_ids(src: Playlist, refs: list[str]) -> list[str]:
-        """refs are setVideoIds, or 'idx:N' for read-only playlists without setVideoIds."""
+        """refs are setVideoIds, 'idx:N' for read-only playlists without setVideoIds, or 'vid:<videoId>'."""
         by_set = {t.setVideoId: t.videoId for t in src.tracks if t.setVideoId}
         out = []
         for r in refs:
@@ -646,8 +641,6 @@ class Library:
             raise OpError("None of the selected tracks are in the source playlist any more")
         return out
 
-
-# ---------------------------------------------------------------- duplicates
 
 def _keep_score(o: dict[str, Any]) -> tuple:
     """Higher is better to keep: available, not removable, album version, earlier."""

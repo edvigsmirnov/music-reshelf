@@ -114,7 +114,8 @@ def test_undecryptable_chromium_cookies_name_platform_way_forward(monkeypatch, p
 def test_wrongly_decrypted_session_cookie_is_decrypt_error(monkeypatch, garbage):
     monkeypatch.setattr(signin.sys, "platform", "linux")
     fake_store(monkeypatch, [cookie("SID", ""), cookie("__Secure-3PAPISID", garbage), cookie("PREF", "x")],
-               messages=["failed to decrypt cookie (AES-CBC) because UTF-8 decoding failed. Possibly the key is wrong?"])
+               messages=[("failed to decrypt cookie (AES-CBC) because UTF-8 decoding failed. "
+                          "Possibly the key is wrong?")])
 
     with pytest.raises(AuthError, match="Chrome's YouTube cookies could not be decrypted. Unlock your keyring"):
         signin.youtube_cookie("chrome")

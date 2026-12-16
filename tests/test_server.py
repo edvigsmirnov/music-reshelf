@@ -148,8 +148,6 @@ def test_undo_endpoint_answers_404_for_unknown_operation(client):
     assert api(client, "POST", "/api/history/987654/undo").status_code == 404
 
 
-# ---------------------------------------------------------------- sign-in from a browser
-
 SIGNED_IN_COOKIES = [("SID", "sid1"), ("__Secure-3PAPISID", "papisid1")]
 
 

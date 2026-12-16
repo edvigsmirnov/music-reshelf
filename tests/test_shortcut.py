@@ -50,6 +50,13 @@ def test_start_arguments_carry_other_data_folder(tmp_path):
     assert shortcut.start_arguments(cfg) == ["--log-to-file", "--home", str(tmp_path / "data")]
 
 
+def test_start_arguments_carry_data_folder_set_by_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSIC_RESHELF_HOME", str(tmp_path / "env-data"))
+    cfg = Config(home=default_home())
+
+    assert shortcut.start_arguments(cfg) == ["--log-to-file", "--home", str(tmp_path / "env-data")]
+
+
 def test_linux_entry_in_xdg_applications_starts_app_without_terminal(linux, scratch_home):
     path = shortcut.add_shortcut(["--log-to-file"])
 
@@ -114,6 +121,15 @@ def test_add_shortcut_option_makes_entry_and_exits_without_server(linux, scratch
     path = scratch_home / "data" / "applications" / "music-reshelf.desktop"
     assert capsys.readouterr().out == f"Added to the app menu: {path}\n"
     assert desktop_keys(path)["Exec"].endswith(f"--log-to-file --home {tmp_path / 'data'}")
+
+
+def test_add_shortcut_option_writes_relative_data_folder_as_absolute(linux, scratch_home, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    entry.main(["--add-shortcut", "--home", "rel-data"])
+
+    path = scratch_home / "data" / "applications" / "music-reshelf.desktop"
+    assert desktop_keys(path)["Exec"].endswith(f"--log-to-file --home {tmp_path / 'rel-data'}")
 
 
 def test_shortcut_endpoint_makes_entry_and_names_it(linux, scratch_home, tmp_path):

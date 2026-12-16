@@ -1,8 +1,11 @@
+import time
 from collections import Counter
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from music_reshelf import service
 from music_reshelf.backend import BackendError, Playlist, Track
 from music_reshelf.config import Config
 from music_reshelf.fake import FakeBackend
@@ -26,6 +29,15 @@ def owned_ids(fake):
     return [p for p in fake.order if fake.playlists[p]["owned"]]
 
 
+def new_playlist(fake, track_count):
+    """An owned playlist made for one test, holding the first `track_count` catalog songs in catalog order."""
+    video_ids = list(fake.catalog)[:track_count]
+    assert len(video_ids) == track_count, f"the catalog has only {len(video_ids)} songs"
+    pid = fake.create_playlist("Test playlist")
+    fake.add(pid, video_ids)
+    return pid
+
+
 def run(lib, job):
     j = lib.jobs.wait(job.id, timeout=30)
     assert j.status == "done", (j.status, j.error, j.log)
@@ -42,9 +54,8 @@ def sets(fake, pid):
 
 def test_add_before_position_keeps_given_order(env):
     lib, fake = env
-    pid = owned_ids(fake)[0]
-    present = set(vids(fake, pid))
-    new = [v for v in fake.catalog if v not in present][:5]
+    pid = new_playlist(fake, 8)
+    new = list(fake.catalog)[8:13]
     anchor_idx = 3
     anchor = sets(fake, pid)[anchor_idx]
     run(lib, lib.add_tracks(pid, new, {"type": "before", "before": anchor}))
@@ -163,6 +174,19 @@ def test_remove_from_two_playlists_names_both_in_message_and_history(env):
     assert lib.store.op(j.op_id)["summary"] == expected
 
 
+def test_remove_fails_when_tracks_stay_in_playlist(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    title = fake.playlists[pid]["title"]
+    monkeypatch.setattr(fake, "remove", lambda playlist_id, items: None)
+
+    j = lib.jobs.wait(lib.remove_entries({pid: s[:2]}).id, timeout=30)
+
+    assert (j.status, j.error) == ("failed", f"2 track(s) still in “{title}” after removal")
+    assert sets(fake, pid) == s
+
+
 def test_readonly_playlists_are_refused(env):
     lib, fake = env
     j = lib.jobs.wait(lib.sort_playlist("LM", "title").id)
@@ -273,13 +297,67 @@ def test_reorder_rereads_stale_order_instead_of_moving_again(env, monkeypatch):
     assert sets(fake, pid) == s[1:] + s[:1]
 
 
+def serve_one_stale_read_after(fake, monkeypatch, write):
+    """Makes the first read of a playlist after the backend method `write` show the playlist from before it,
+    as YouTube reads do for a few seconds after an edit."""
+    # Only the service skips its waits: a global no-op sleep turns the test's job wait into a busy loop.
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None))
+    fake.read_lag_seconds = 30
+    stale = {}
+    orig_write, orig_get = getattr(fake, write), fake.get_playlist
+
+    def write_then_read_stale(pid, *args, **kwargs):
+        stale[pid] = orig_get(pid)
+        return orig_write(pid, *args, **kwargs)
+
+    def get_playlist(pid):
+        if pid in stale:
+            return stale.pop(pid)
+        return orig_get(pid)
+
+    monkeypatch.setattr(fake, write, write_then_read_stale)
+    monkeypatch.setattr(fake, "get_playlist", get_playlist)
+
+
+def test_remove_succeeds_when_first_read_after_it_is_stale(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    serve_one_stale_read_after(fake, monkeypatch, "remove")
+    j = run(lib, lib.remove_entries({pid: [s[0]]}))
+    assert j.result == {"removed": 1}
+    assert sets(fake, pid) == s[1:]
+
+
+def test_add_at_top_succeeds_when_first_read_after_it_is_stale(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[0]
+    present = set(vids(fake, pid))
+    new = [v for v in fake.catalog if v not in present][:2]
+    serve_one_stale_read_after(fake, monkeypatch, "add")
+    j = run(lib, lib.add_tracks(pid, new, {"type": "top"}))
+    assert j.result == {"added": 2, "skipped": 0}
+    assert vids(fake, pid)[:2] == new
+
+
+def test_move_removes_from_source_when_first_target_read_is_stale(env, monkeypatch):
+    lib, fake = env
+    src, dst = owned_ids(fake)[3], owned_ids(fake)[4]
+    dst_present = set(vids(fake, dst))
+    picks = [s for v, s in fake.entries(src) if v not in dst_present][:2]
+    assert len(picks) == 2, "fixture source holds fewer than two tracks missing from the target"
+    serve_one_stale_read_after(fake, monkeypatch, "add")
+    j = run(lib, lib.move_entries(src, picks, dst, None))
+    assert j.result == {"moved": 2, "skipped": 0, "failed": 0}
+    assert set(sets(fake, src)) & set(picks) == set()
+
+
 def test_cancel_mid_job_leaves_consistent_playlist(env):
     lib, fake = env
     pid = owned_ids(fake)[5]
     before = sorted(sets(fake, pid))
     fake.latency = 0.01
     job = lib.sort_playlist(pid, "shuffle")
-    import time
     while job.done < 3 and job.status in ("queued", "running"):
         time.sleep(0.005)
     lib.jobs.cancel(job.id)

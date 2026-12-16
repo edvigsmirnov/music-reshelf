@@ -141,8 +141,6 @@ class Backend(Protocol):
     def rate(self, video_id: str, rating: str) -> None: ...
 
 
-# ---------------------------------------------------------------- normalisation
-
 def _thumb(item: dict[str, Any]) -> str:
     thumbs = item.get("thumbnails") or []
     if not thumbs:
@@ -198,8 +196,6 @@ def _parse_duration(s: str) -> int:
     return total
 
 
-# ---------------------------------------------------------------- real backend
-
 class _Pacer:
     def __init__(self) -> None:
         self._last = 0.0
@@ -209,6 +205,18 @@ class _Pacer:
         if delta < interval:
             time.sleep(interval - delta)
         self._last = time.monotonic()
+
+
+def _request_was_sent(error: Exception) -> bool:
+    """False only for errors raised before a connection to the server existed, when nothing was sent."""
+    import requests
+    from urllib3.exceptions import NewConnectionError
+
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return False
+    if isinstance(error, requests.exceptions.ConnectionError) and error.args:
+        return not isinstance(getattr(error.args[0], "reason", None), NewConnectionError)
+    return True
 
 
 class YTMBackend:
@@ -224,7 +232,8 @@ class YTMBackend:
         try:
             self.yt = YTMusic(str(auth_file))
         except requests.exceptions.RequestException as e:  # offline / proxy / DNS: not a credentials problem
-            raise BackendError(f"Can't reach YouTube Music ({type(e).__name__}). Check your connection and reload.") from e
+            raise BackendError(
+                f"Can't reach YouTube Music ({type(e).__name__}). Check your connection and reload.") from e
         except Exception as e:  # malformed json, wrong header set, ...
             raise AuthError(f"Could not load credentials: {e}") from e
         self._lock = threading.RLock()
@@ -240,6 +249,7 @@ class YTMBackend:
     # -- plumbing
 
     def _call(self, fn: Callable[..., T], *args: Any, write: bool = False, **kwargs: Any) -> T:
+        import requests
         from ytmusicapi.exceptions import YTMusicServerError, YTMusicUserError
 
         last: Exception | None = None
@@ -258,16 +268,24 @@ class YTMBackend:
                         raise BackendError(msg) from e
                     last = e
                 except Exception as e:  # network errors, JSON hiccups, KeyErrors from layout changes
-                    if isinstance(e, KeyError | TypeError | IndexError) and attempt >= 2:
+                    if isinstance(e, KeyError | TypeError | IndexError) and (attempt >= 2 or write):
                         raise BackendError(
                             f"Unexpected response layout ({type(e).__name__}: {e}). "
                             "ytmusicapi may need an update: pip install -U ytmusicapi"
+                        ) from e
+                    if write and _request_was_sent(e):  # a repeat could apply the edit twice
+                        raise BackendError(
+                            "The connection broke during an edit, so YouTube Music may have applied it. "
+                            "Reload the playlist to check before trying again."
                         ) from e
                     last = e
             delay = min(20.0, 0.8 * 2 ** (attempt - 1)) + random.uniform(0, 0.4)
             log.warning("%s failed (attempt %d/%d): %s; retrying in %.1fs",
                         getattr(fn, "__name__", "call"), attempt, self.retries, last, delay)
             time.sleep(delay)
+        if isinstance(last, requests.exceptions.RequestException):  # its text names pools, URLs and keys
+            raise BackendError(f"Can't reach YouTube Music ({type(last).__name__}). "
+                               "Check your connection and try again.") from last
         raise BackendError(f"Request failed after {self.retries} attempts: {last}")
 
     @staticmethod

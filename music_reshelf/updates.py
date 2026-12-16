@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -25,8 +26,11 @@ def fetch_latest_version() -> str:
     """The latest release on PyPI. Raises OSError for network and HTTP errors, ValueError for an odd answer."""
     request = urllib.request.Request(PYPI_URL, headers={"User-Agent": f"music-reshelf/{__version__}",
                                                         "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=10) as resp:
-        answer = json.load(resp)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            answer = json.load(resp)
+    except http.client.HTTPException as e:  # a cut-off or broken answer, which is not an OSError
+        raise OSError(f"broken answer from PyPI: {e!r}") from e
     try:
         return str(answer["info"]["version"])
     except (KeyError, TypeError) as e:
