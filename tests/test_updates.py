@@ -211,6 +211,13 @@ def test_status_without_update_checks_ignores_saved_newer_release(tmp_path):
     assert status["update"] is None
 
 
+@pytest.mark.parametrize("check_updates", [True, False])
+def test_status_reports_whether_update_checks_run(tmp_path, check_updates):
+    status = status_of(create_app(Config(home=tmp_path, demo=True, check_updates=check_updates)))
+
+    assert status["updateCheck"] is check_updates
+
+
 def test_server_with_update_checks_asks_pypi_in_background(tmp_path, monkeypatch):
     asked = threading.Event()
 

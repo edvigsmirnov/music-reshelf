@@ -113,17 +113,16 @@ Starting `music-reshelf` while it already runs on that port opens the browser on
 
 Music ReShelf uses [ytmusicapi](https://github.com/sigma67/ytmusicapi)'s "browser" authentication: it reuses the YouTube Music session of a browser you are signed in to. The first start shows the sign-in screen:
 
-<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/sign-in.png" alt="The sign-in screen: choose the browser, open YouTube Music, then connect" width="560">
+<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/sign-in.png" alt="The sign-in screen: choose the browser, then connect" width="560">
 
 1. Choose the browser you use for YouTube Music (and its profile, if it has several).
-2. Click **Open YouTube Music** and sign in there if you are not signed in yet.
-3. Click **I'm signed in — connect**. Music ReShelf reads that browser's YouTube cookies (with [yt-dlp](https://github.com/yt-dlp/yt-dlp)'s cookie reader) and shows the account it connected to. Signed in to several Google accounts in that browser? Click **Use another account** until the right one shows.
+2. Click **Connect**. Music ReShelf reads that browser's YouTube cookies (with [yt-dlp](https://github.com/yt-dlp/yt-dlp)'s cookie reader) and shows the account it connected to; YouTube Music does not need to be open. When that browser is not signed in to YouTube, the screen says so and offers **Open YouTube Music**: sign in there, then click **Connect** again. Signed in to several Google accounts in that browser? Click **Use another account** until the right one shows.
 
 Supported browsers: Firefox, Chrome, Edge, Brave, Chromium, Vivaldi, Opera, and Safari on macOS. Only the cookies sent to music.youtube.com are kept. Per system:
 
 - **Windows**: Chrome and Edge encrypt their cookies so that no other program can read them. Use the browser helper (below), Firefox, or paste headers (below).
 - **macOS**: for Chrome-based browsers, macOS asks for access to "<Browser> Safe Storage" in the Keychain. Allow it.
-- **Linux**: Chrome-based browsers keep the cookie key in GNOME Keyring or KWallet, which must be unlocked (usually it is unlocked when you log in).
+- **Linux**: Chrome-based browsers keep the cookie key in GNOME Keyring or KWallet, which must be unlocked (usually it is unlocked when you log in). Chromium installed as a snap is found too.
 
 ### Browser helper
 
@@ -200,7 +199,7 @@ tools/                      move_experiment.py: checks YouTube's move semantics 
                             build_extension.py: zip of the helper for GitHub releases;
                             build_launcher.py: one-file installer (PyApp launcher) for one platform;
                             smoke_start.py: starts the installed app or installer in demo mode, checks it, quits it;
-                            readme_screenshots.mjs: README screenshots of the demo app through headless Chromium
+                            readme_screenshots.mjs: README screenshots through headless Chromium
 .github/workflows/          test.yml: pytest and installed-wheel start on Linux, macOS, Windows;
                             release.yml: PyPI upload, helper zip and installers on a published GitHub Release
 ```

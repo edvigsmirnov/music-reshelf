@@ -186,15 +186,18 @@
           <p class="auth-note small" id="auth-note" hidden></p>
         </li>
         <li>
-          <a class="btn" id="auth-open" href="https://music.youtube.com" target="_blank" rel="noopener">Open YouTube Music</a>
-          <span class="muted small">and sign in there if needed (it opens in this browser)</span>
-        </li>
-        <li>
-          <button class="btn primary" id="auth-connect">I'm signed in — connect</button>
-          <button class="btn" id="auth-helper" hidden>Use the Music ReShelf helper</button>
+          <div class="auth-row">
+            <button class="btn primary" id="auth-connect">Connect</button>
+            <button class="btn" id="auth-helper" hidden>Use the Music ReShelf helper</button>
+          </div>
+          <p class="muted small auth-hint">Uses the sign-in that browser already has. YouTube Music does not need to be open.</p>
         </li>
       </ol>
       <p class="auth-msg" id="auth-msg" hidden></p>
+      <div class="auth-row" id="auth-open-row" hidden>
+        <a class="btn" id="auth-open" href="https://music.youtube.com" target="_blank" rel="noopener">Open YouTube Music</a>
+        <span class="muted small">Sign in there, then connect again.</span>
+      </div>
       <div class="auth-tip small" id="auth-helper-tip" hidden>
         <p>The Music ReShelf helper hands your sign-in over even when the browser keeps its cookies from other programs. It comes with the app. To add it to this browser:</p>
         <ol>

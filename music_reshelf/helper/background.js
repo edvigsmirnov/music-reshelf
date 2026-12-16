@@ -40,7 +40,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       youtubeCookie().then(
         (cookie) => finish(cookie
           ? { ok: true, cookie }
-          : { ok: false, error: "This browser is not signed in to YouTube Music. Sign in there, then try again." }),
+          : { ok: false, signedOut: true,
+              error: "This browser is not signed in to YouTube Music. Sign in there, then try again." }),
         (e) => finish({ ok: false, error: `The helper could not read the cookies: ${e.message || e}` }));
     } else {
       finish({ ok: false, error: "Sign-in was not allowed in the helper window." });

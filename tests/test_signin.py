@@ -31,14 +31,21 @@ def no_network(monkeypatch):
 
 
 def fake_store(monkeypatch, cookies=(), error=None, messages=()):
-    """Make the cookie reader return `cookies` (or raise `error`) after logging `messages`."""
+    """Make the cookie reader return `cookies` (or raise `error`) after logging `messages`.
+
+    Returns the list of profiles the reader is asked for, filled as it is called.
+    """
+    profiles_read = []
+
     def read(browser, profile, logger):
+        profiles_read.append(profile)
         for m in messages:
             logger.info(m)
         if error is not None:
             raise error
         return list(cookies)
     monkeypatch.setattr(signin, "_read_store", read)
+    return profiles_read
 
 
 def test_youtube_cookie_keeps_unexpired_cookies_sent_to_music_youtube(monkeypatch):
@@ -199,3 +206,39 @@ def test_list_browsers_offers_safari_only_on_macos(monkeypatch, browser_folders)
     monkeypatch.setattr(signin.sys, "platform", "darwin")
 
     assert [b["id"] for b in signin.list_browsers()] == ["firefox", "chrome", "opera", "safari"]
+
+
+@pytest.fixture()
+def snap_chromium(monkeypatch, tmp_path):
+    """A Linux home whose only browser is the Chromium snap, with one profile named "Me"."""
+    monkeypatch.setattr(signin.sys, "platform", "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    root = tmp_path / "snap/chromium/common/chromium"
+    (root / "Default").mkdir(parents=True)
+    (root / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Default": {"name": "Me"}}}}))
+    return root
+
+
+def test_list_browsers_finds_chromium_snap_profiles(snap_chromium):
+    assert signin.list_browsers() == [
+        {"id": "chromium", "label": "Chromium", "note": "", "profiles": [{"id": "Default", "name": "Me"}]}]
+
+
+@pytest.mark.parametrize(("profile", "expected_folder"), [("Default", "Default"), (None, "")])
+def test_youtube_cookie_reads_chromium_snap_profile_by_path(monkeypatch, snap_chromium, profile, expected_folder):
+    profiles_read = fake_store(monkeypatch, SIGNED_IN)
+
+    signin.youtube_cookie("chromium", profile)
+
+    # an empty folder name leaves the path at the snap's profile root
+    assert profiles_read == [str(snap_chromium / expected_folder)]
+
+
+def test_youtube_cookie_passes_profile_name_when_chromium_is_not_a_snap(monkeypatch, snap_chromium, tmp_path):
+    (tmp_path / ".config/chromium/Default").mkdir(parents=True)
+    profiles_read = fake_store(monkeypatch, SIGNED_IN)
+
+    signin.youtube_cookie("chromium", "Default")
+
+    assert profiles_read == ["Default"]

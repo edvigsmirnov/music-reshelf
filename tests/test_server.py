@@ -289,6 +289,45 @@ def test_cookie_sign_in_rejects_malformed_or_signed_out_cookie(signed_out, tmp_p
     assert api(signed_out, "GET", "/api/status").json()["authed"] is False
 
 
+def read_store_without_session(browser, profile, logger):
+    import http.cookiejar
+    return [http.cookiejar.Cookie(0, "PREF", "x", None, False, ".youtube.com", True, True, "/", True, True,
+                                  4_000_000_000, False, None, None, {})]
+
+
+def read_store_missing(browser, profile, logger):
+    raise FileNotFoundError("could not find firefox cookies database")
+
+
+def read_store_locked(browser, profile, logger):
+    raise RuntimeError("secretstorage: keyring is locked")
+
+
+@pytest.mark.parametrize(("read_store", "url", "body", "expected"), [
+    (read_store_without_session, "/api/auth/browser", {"browser": "firefox"},
+     (True, "Firefox is not signed in to YouTube. Open YouTube Music in Firefox, sign in, then try again.")),
+    (read_store_missing, "/api/auth/browser", {"browser": "firefox"},
+     (True, "No Firefox cookies found. Open YouTube Music in Firefox once, then try again.")),
+    (None, "/api/auth/cookie", {"cookie": "SID=sid1; HSID=hsid1"},
+     (True, "The cookie has no __Secure-3PAPISID value - sign in to YouTube Music first.")),
+    (read_store_locked, "/api/auth/browser", {"browser": "firefox"},
+     (False, "Could not read Firefox's cookies (secretstorage: keyring is locked). Try another browser, "
+             "or use \"Other ways to sign in\".")),
+    (None, "/api/auth/browser", {"browser": "netscape"}, (False, "Unknown browser: netscape")),
+    (None, "/api/auth/cookie", {"cookie": "SID"}, (False, "The YouTube cookie is malformed - sign in again")),
+])
+def test_sign_in_error_marks_only_a_browser_without_youtube_sign_in_as_signed_out(
+        signed_out, monkeypatch, read_store, url, body, expected):
+    from music_reshelf import signin
+    if read_store is not None:
+        monkeypatch.setattr(signin, "_read_store", read_store)
+
+    r = api(signed_out, "POST", url, json=body)
+
+    assert r.status_code == 401
+    assert (r.json()["signedOut"], r.json()["error"]) == expected
+
+
 def test_cookie_sign_in_needs_page_token(signed_out):
     r = signed_out.post("/api/auth/cookie", json={"cookie": "SID=sid1; __Secure-3PAPISID=papisid1"})
 

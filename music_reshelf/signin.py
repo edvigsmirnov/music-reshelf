@@ -30,6 +30,10 @@ LABELS = {"firefox": "Firefox", "chrome": "Chrome", "edge": "Edge", "brave": "Br
 LOCKED_ON_WINDOWS = {"chrome", "edge"}
 
 
+class SignedOutError(AuthError):
+    """The browser holds no YouTube sign-in; signing in to YouTube Music in that browser fixes it."""
+
+
 def _browser_order() -> list[str]:
     order = ["firefox", *CHROMIUM_BROWSERS]
     if sys.platform == "darwin":
@@ -44,8 +48,27 @@ def _browser_dirs(browser: str) -> list[Path]:
     if browser == "firefox":
         return [Path(p) for p in ytc._firefox_browser_dirs()]
     if browser in CHROMIUM_BROWSERS:
-        return [Path(ytc._get_chromium_based_browser_settings(browser)["browser_dir"])]
+        dirs = [Path(ytc._get_chromium_based_browser_settings(browser)["browser_dir"])]
+        if browser == "chromium" and sys.platform == "linux":
+            # the snap package keeps its profiles here, and yt-dlp does not look here
+            dirs.append(Path.home() / "snap/chromium/common/chromium")
+        return dirs
     return []
+
+
+def _profile_for_reader(browser: str, profile: str | None) -> str | None:
+    """`profile` as yt-dlp's cookie reader takes it.
+
+    A Chromium-based browser whose profiles are not in the folder yt-dlp knows gets the profile folder (or, for
+    no profile, the folder that holds the profiles) as a path; anything else comes back unchanged.
+    """
+    if browser not in CHROMIUM_BROWSERS or (profile and Path(profile).is_absolute()):
+        return profile
+    dirs = _browser_dirs(browser)
+    found = [d for d in dirs if d.is_dir()]
+    if not found or found[0] == dirs[0]:
+        return profile
+    return str(found[0] / profile) if profile else str(found[0])
 
 
 def _firefox_profiles(roots: list[Path]) -> list[dict[str, str]]:
@@ -163,9 +186,9 @@ def youtube_cookie(browser: str, profile: str | None = None) -> str:
         raise AuthError(f"Unknown browser: {browser}")
     logger = _Collector()
     try:
-        jar = _read_store(browser, profile, logger)
+        jar = _read_store(browser, _profile_for_reader(browser, profile), logger)
     except FileNotFoundError:
-        raise AuthError(f"No {label} cookies found{' for this profile' if profile else ''}. "
+        raise SignedOutError(f"No {label} cookies found{' for this profile' if profile else ''}. "
                         f"Open YouTube Music in {label} once, then try again.") from None
     except Exception as e:  # keyring locked, DPAPI failure, database copy refused, layout change in yt-dlp
         raise AuthError(f"Could not read {label}'s cookies ({e}). {_hint(browser)}") from e
@@ -178,7 +201,7 @@ def youtube_cookie(browser: str, profile: str | None = None) -> str:
     if SAPISID_COOKIE not in by_name:
         if logger.decrypt_failed():
             raise AuthError(f"{label}'s YouTube cookies could not be decrypted. {_hint(browser)}")
-        raise AuthError(f"{label}{' (this profile)' if profile else ''} is not signed in to YouTube. "
+        raise SignedOutError(f"{label}{' (this profile)' if profile else ''} is not signed in to YouTube. "
                         f"Open YouTube Music in {label}, sign in, then try again.")
     return "; ".join(f"{name}={value}" for name, value in by_name.items())
 
@@ -193,7 +216,7 @@ def headers_from_cookie(cookie: str, authuser: int = 0) -> str:
     try:
         sapisid = sapisid_from_cookie(cookie)
     except KeyError:
-        raise AuthError(f"The cookie has no {SAPISID_COOKIE} value - sign in to YouTube Music first.") from None
+        raise SignedOutError(f"The cookie has no {SAPISID_COOKIE} value - sign in to YouTube Music first.") from None
     return "\n".join([
         f"cookie: {cookie}",
         f"x-goog-authuser: {authuser}",

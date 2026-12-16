@@ -1,13 +1,26 @@
-// Saves the README screenshots docs/images/playlist.png and docs/images/discography.png from the demo app.
-// Needs Node 22 or newer (global fetch and WebSocket), the demo app (`music-reshelf --demo`) and a headless
+// Saves the README screenshots docs/images/playlist.png and docs/images/discography.png from the demo app, and
+// docs/images/sign-in.png from a signed-out app. Needs Node 22 or newer (global fetch and WebSocket) and a headless
 // Chromium with a DevTools port and a fresh profile, for example:
 //   chromium --headless=new --remote-debugging-port=9333 --user-data-dir=<scratch> --hide-scrollbars about:blank
-// Usage: node tools/readme_screenshots.mjs <devtools-port> <app-url> <out-dir>
-// Closes that Chromium when done. The shots depend on the playlists of FakeBackend's default seed.
+// Usage: node tools/readme_screenshots.mjs <devtools-port> <out-dir> [--demo <app-url>] [--sign-in <app-url>]
+// --demo takes `music-reshelf --demo`; the shots depend on the playlists of FakeBackend's default seed.
+// --sign-in takes `music-reshelf` started with a scratch --home and HOME whose only browser is Chrome with one
+// empty profile (`$HOME/.config/google-chrome/Default`), and without --no-update-check, so the intro names the
+// version check. Closes that Chromium when done.
 import { writeFileSync } from "node:fs";
 
-const [port, appUrl, outDir] = process.argv.slice(2);
-const CSS_WIDTH = 1120, CSS_HEIGHT = 860, SCALE = 1.3;   // 1456 px wide, like docs/images/sign-in.png
+const [port, outDir, ...options] = process.argv.slice(2);
+const optionValue = (name) => {
+  const at = options.indexOf(name);
+  return at >= 0 ? options[at + 1] : undefined;
+};
+const demoUrl = optionValue("--demo"), signInUrl = optionValue("--sign-in");
+if (!port || !outDir || (!demoUrl && !signInUrl)) {
+  console.error("usage: node tools/readme_screenshots.mjs <devtools-port> <out-dir> [--demo <app-url>] [--sign-in <app-url>]");
+  process.exit(2);
+}
+const CSS_WIDTH = 1120, CSS_HEIGHT = 860, SCALE = 1.3;   // 1456 px wide
+const SIGN_IN_SCALE = 2;   // the sign-in card is about 736 CSS px wide, so its shot is about 1470 px wide
 
 async function pageSocketUrl() {
   for (const host of ["127.0.0.1", "[::1]"]) {
@@ -77,46 +90,66 @@ async function click(selector, text = "", modifier = "none") {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-async function shoot(name) {
+// Saves the page as <name>.png; `clip` ({x, y, width, height} in CSS px) limits it to that area.
+async function shoot(name, clip) {
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 150, y: 900 });   // empty sidebar space
   await new Promise((r) => setTimeout(r, 400));
-  const { data } = await send("Page.captureScreenshot", { format: "png" });
+  const { data } = await send("Page.captureScreenshot", { format: "png", ...(clip && { clip: { ...clip, scale: 1 } }) });
   writeFileSync(`${outDir}/${name}.png`, Buffer.from(data, "base64"));
   console.log(`saved ${name}.png`);
 }
 
 const panelShown = `!document.querySelector("#panel").hidden && getComputedStyle(document.querySelector("#panel")).display !== "none"`;
 
-await send("Emulation.setDeviceMetricsOverride",
-  { width: CSS_WIDTH, height: CSS_HEIGHT, deviceScaleFactor: SCALE, mobile: false });
-await send("Page.navigate", { url: appUrl });
-await waitFor(`document.querySelectorAll(".pl-item").length > 3`, "playlist list");
+if (demoUrl) {
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: CSS_WIDTH, height: CSS_HEIGHT, deviceScaleFactor: SCALE, mobile: false });
+  await send("Page.navigate", { url: demoUrl });
+  await waitFor(`document.querySelectorAll(".pl-item").length > 3`, "playlist list");
 
-// Shot 1: a playlist with a selection, panel closed.
-if (await evaluate(panelShown)) await click("#btn-panel");
-await click(".pl-item", "Electronic gems");
-await waitFor(`document.querySelectorAll("#tbody tr.row").length > 20`, "track rows");
-await new Promise((r) => setTimeout(r, 4000));   // background year lookups fill the Year column
-await click("#tbody tr.row[data-i='3'] td.c-artist");
-await click("#tbody tr.row[data-i='5'] td.c-artist", "", "shift");
-await click("#tbody tr.row[data-i='1'] td.c-artist", "", "ctrl");
-await waitFor(`document.querySelectorAll("#tbody tr.row.sel").length === 4`, "four selected rows");
-await waitFor(`!document.querySelector("#selbar").hidden`, "selection bar");
-await shoot("playlist");
+  // Shot 1: a playlist with a selection, panel closed.
+  if (await evaluate(panelShown)) await click("#btn-panel");
+  await click(".pl-item", "Electronic gems");
+  await waitFor(`document.querySelectorAll("#tbody tr.row").length > 20`, "track rows");
+  await new Promise((r) => setTimeout(r, 4000));   // background year lookups fill the Year column
+  await click("#tbody tr.row[data-i='3'] td.c-artist");
+  await click("#tbody tr.row[data-i='5'] td.c-artist", "", "shift");
+  await click("#tbody tr.row[data-i='1'] td.c-artist", "", "ctrl");
+  await waitFor(`document.querySelectorAll("#tbody tr.row.sel").length === 4`, "four selected rows");
+  await waitFor(`!document.querySelector("#selbar").hidden`, "selection bar");
+  await shoot("playlist");
 
-// Shot 2: an artist discography next to the playlist it is compared with.
-if (!(await evaluate(panelShown))) await click("#btn-panel");
-await click(".pl-item", "Best of 90s");
-await waitFor(`document.querySelector("#pl-title").textContent.includes("Best of 90s")`, "Best of 90s");
-await click("#panel button", "Artists");
-await evaluate(`(() => { const q = document.querySelector("#search-q"); q.value = "Massive Attack";
-  document.querySelector("#search-form").requestSubmit(); })()`);
-await waitFor(`[...document.querySelectorAll("#results *")].some((e) => e.textContent.trim() === "Massive Attack")`, "artist result");
-await click("#results [class]", "Massive Attack");
-await waitFor(`document.querySelector("#results").textContent.includes("Add all missing")`, "discography");
-await click("#results button", "Unfolded");
-await waitFor(`document.querySelector("#results").textContent.includes("other version")`, "unfolded tracks");
-await shoot("discography");
+  // Shot 2: an artist discography next to the playlist it is compared with.
+  if (!(await evaluate(panelShown))) await click("#btn-panel");
+  await click(".pl-item", "Best of 90s");
+  await waitFor(`document.querySelector("#pl-title").textContent.includes("Best of 90s")`, "Best of 90s");
+  await click("#panel button", "Artists");
+  await evaluate(`(() => { const q = document.querySelector("#search-q"); q.value = "Massive Attack";
+    document.querySelector("#search-form").requestSubmit(); })()`);
+  await waitFor(`[...document.querySelectorAll("#results *")].some((e) => e.textContent.trim() === "Massive Attack")`, "artist result");
+  await click("#results [class]", "Massive Attack");
+  await waitFor(`document.querySelector("#results").textContent.includes("Add all missing")`, "discography");
+  await click("#results button", "Unfolded");
+  await waitFor(`document.querySelector("#results").textContent.includes("other version")`, "unfolded tracks");
+  await shoot("discography");
+}
+
+// Shot 3: the sign-in card as a new user sees it, down to the "Other ways to sign in" line.
+if (signInUrl) {
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: CSS_WIDTH, height: CSS_HEIGHT, deviceScaleFactor: SIGN_IN_SCALE, mobile: false });
+  await send("Page.navigate", { url: signInUrl });
+  await waitFor(`document.querySelector("#auth")?.hidden === false && document.querySelector("#auth-browser").options.length > 0`,
+    "sign-in screen with a browser");
+  const margin = 8;
+  const clip = await evaluate(`(() => {
+    const card = document.querySelector("#auth .auth-card").getBoundingClientRect();
+    const other = document.querySelector("#auth-other summary").getBoundingClientRect();
+    return { x: card.left - ${margin}, y: card.top - ${margin}, width: card.width + 2 * ${margin},
+             height: other.bottom - card.top + 2 * ${margin} };
+  })()`);
+  await shoot("sign-in", clip);
+}
 
 // The Chromium snap ignores outside signals, so close it through the browser target.
 const version = await (await fetch(new URL("/json/version", ws.url.replace("ws:", "http:")))).json();

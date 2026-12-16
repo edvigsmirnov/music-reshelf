@@ -101,7 +101,8 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
     async def auth_err(request: Request, e: AuthError) -> JSONResponse:
         if not request.url.path.startswith("/api/auth"):  # a failed sign-in attempt keeps the stored sign-in state
             st.auth_error = str(e)
-        return JSONResponse({"error": str(e), "auth": True}, status_code=401)
+        signed_out = isinstance(e, signin.SignedOutError)
+        return JSONResponse({"error": str(e), "auth": True, "signedOut": signed_out}, status_code=401)
 
     @app.exception_handler(BackendError)
     async def be_err(_: Request, e: BackendError) -> JSONResponse:
@@ -130,7 +131,8 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
         newer = st.update_check.newer_version() if st.update_check else None
         return {"authed": st.lib is not None, "account": st.account, "error": st.auth_error,
                 "demo": cfg.demo, "version": __version__, "home": str(cfg.home), "helper": str(helper_folder(cfg.home)),
-                "update": {"version": newer, "command": upgrade_command()} if newer else None}
+                "update": {"version": newer, "command": upgrade_command()} if newer else None,
+                "updateCheck": st.update_check is not None}
 
     def replace_credentials(write: Callable[[], None]) -> dict[str, Any]:
         """Run `write` (which rewrites browser.json) and connect with the result. When that fails, the previous
@@ -151,7 +153,7 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
             else:
                 cfg.auth_file.unlink(missing_ok=True)
                 st.auth_error = ""  # shown to the caller below; signed out again, as before
-            raise AuthError(str(e)) from e
+            raise
         return status()
 
     @app.post("/api/auth")

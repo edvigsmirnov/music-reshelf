@@ -63,7 +63,8 @@ async function api(method, url, body) {
     const msg = (data && (data.error || (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)))) || r.statusText;
     // the sign-in calls show their own errors and may keep a working sign-in after a failed switch
     if (r.status === 401 && !url.startsWith("/api/auth")) showAuth(msg);
-    throw new Error(msg);
+    // signedOut: the browser has no YouTube sign-in, so the sign-in screen offers to open YouTube Music
+    throw Object.assign(new Error(msg), { signedOut: data?.signedOut === true });
   }
   return data;
 }
@@ -109,7 +110,10 @@ function showAuth(err) {
   $("#auth-done").hidden = true;
   $("#auth-browser-flow").hidden = false;
   $("#auth-other").hidden = false;
-  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err : "Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except requests to YouTube Music and a daily version check on pypi.org.";
+  const contacts = S.status?.updateCheck === false ? "requests to YouTube Music."
+    : "requests to YouTube Music and a daily version check on pypi.org.";
+  $("#auth-error").textContent = err && !/Not signed in/.test(err) ? err
+    : `Sign in once with the browser you use for YouTube Music. Nothing leaves your computer except ${contacts}`;
   loadBrowsers().catch((e) => authMessage(e.message || String(e)));
   findHelper().then((id) => {
     signin.helper = id;
@@ -157,9 +161,11 @@ function currentBrowserId() {
   return "";
 }
 
-function authMessage(text) {
+// Shows `text` as the sign-in error, with the Open YouTube Music button when the browser is signed out.
+function authMessage(text, signedOut = false) {
   $("#auth-msg").textContent = text || "";
   $("#auth-msg").hidden = !text;
+  $("#auth-open-row").hidden = !(text && signedOut);
 }
 
 async function loadBrowsers() {
@@ -209,7 +215,7 @@ async function connectAccount(authuser) {
     if (sameAsBefore) toast("Same account again: this browser may have no other account signed in");
   } catch (e) {
     const msg = e.message || String(e);
-    if (authuser) toast(msg, true); else authMessage(msg);
+    if (authuser) toast(msg, true); else authMessage(msg, e.signedOut);
     if (!authuser && !signin.cookie) offerHelper();
   } finally { btn.disabled = false; }
 }
@@ -253,10 +259,10 @@ $("#auth-helper").onclick = async () => {
   try {
     const reply = await askHelper(signin.helper, { type: "getSignIn" });
     if (!reply) throw new Error("The Music ReShelf helper did not answer. Reload this page and try again.");
-    if (!reply.ok) throw new Error(reply.error);
+    if (!reply.ok) throw Object.assign(new Error(reply.error), { signedOut: reply.signedOut === true });
     signin.cookie = reply.cookie;
   } catch (e) {
-    authMessage(e.message || String(e));
+    authMessage(e.message || String(e), e.signedOut);
     btn.disabled = false;
     return;
   }
