@@ -28,8 +28,12 @@ jobs:
             exit 1
           fi
 
+  # The gate runs Linux and Windows only, so PyPI never waits for a macOS runner. macOS is tested on every push
+  # to main, and in a release the aarch64 installer's smoke step starts the app on macOS.
   tests:
     uses: ./.github/workflows/test.yml
+    with:
+      skip-macos: true
 
   build:
     name: build distributions and the helper zip

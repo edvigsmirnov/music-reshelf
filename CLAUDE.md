@@ -45,9 +45,11 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 - The version lives only in `music_reshelf/__init__.py` (`__version__`; `pyproject.toml` reads it). The PyPI name
   is `music-reshelf`.
 - A published GitHub Release `v<version>` runs `.github/workflows/release.yml`: tag check against `__version__`,
-  `test.yml` (pytest on Linux, macOS, Windows with Python 3.10 and 3.14, then `tools/smoke_start.py` against the
-  installed wheel), build, upload to PyPI by trusted publishing, helper zip and installers attached to the
-  release. PyPI's trusted publisher entry names owner `edvigsmirnov`, repository `music-reshelf`, workflow
+  `test.yml` with `skip-macos` (pytest on Linux and Windows with Python 3.10 and 3.14, then
+  `tools/smoke_start.py` against the installed wheel), build, upload to PyPI by trusted publishing, helper zip and
+  installers attached to the release. macOS runners queue for minutes to hours, so macOS gets tested only by
+  `test.yml` on pushes to `main` and pull requests (pytest on Python 3.14, wheel start) and, in a release, by the
+  aarch64 installer's smoke step. Tag pushes start no `Tests` run. PyPI's trusted publisher entry names owner `edvigsmirnov`, repository `music-reshelf`, workflow
   `release.yml` and environment `pypi`; renaming the workflow file or the environment breaks publishing until that
   entry changes. The first upload needs that entry created as a pending publisher on pypi.org by the user.
 - Installers: `tools/build_launcher.py` builds a PyApp launcher with the wheel embedded (PyApp source pinned by
