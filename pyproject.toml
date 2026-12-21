@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Edvig Smirnov" }]
 keywords = ["youtube-music", "playlist", "playlist-editor", "ytmusicapi", "music"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Web Environment",
     "Framework :: FastAPI",
     "Intended Audience :: End Users/Desktop",
