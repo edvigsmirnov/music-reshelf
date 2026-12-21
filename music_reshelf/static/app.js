@@ -19,7 +19,9 @@ moveLegacySettings();
 
 const S = {
   playlists: [],
-  current: null,        // {id,title,owned,fetched_at,tracks:[...]}
+  current: null,        // {id,title,owned,fetched_at,tracks:[...]}: `served` with `edits` laid over it
+  served: null,         // the server's copy of the shown playlist
+  edits: [],            // edits sent that no playlist read has shown yet; see startEdit
   sel: new Set(),       // row keys
   focusKey: null,       // row key of the keyboard focus row; also the anchor of shift-click ranges
   filter: "",
@@ -31,7 +33,6 @@ const S = {
   jobs: new Map(),
   pollTimer: null,
   drag: null,           // payload of the current drag (dataTransfer is unreadable during dragover)
-  pending: new Map(),   // row key -> kind of the edit in flight on it ("rate", "remove", "move")
   status: null,
 };
 
@@ -92,9 +93,19 @@ function toast(msg, err = false, action = null) {
     b.onclick = () => { el.remove(); action.run(); };
     el.append(b);
   }
+  placeNotices();
   $("#toasts").append(el);
   setTimeout(() => el.remove(), action ? 10000 : err ? 7000 : 3500);
   return el;
+}
+
+// Job cards and toasts sit in the open panel's footer, below its result list, so they never cover its ＋ buttons.
+// With the panel closed or a dialog open they float over the page, where a dialog cannot hide a toast.
+function placeNotices() {
+  const dialogOpen = !$("#modal-bg").hidden || !$("#confirm-bg").hidden;
+  const inPanel = !$("#layout").classList.contains("no-panel") && !dialogOpen;
+  const home = inPanel ? $("#panel-foot") : document.body;
+  if ($("#dock").parentElement !== home) home.append($("#dock"), $("#toasts"));
 }
 
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e), true); } };
@@ -404,7 +415,7 @@ $("#pl-list").addEventListener("drop", guard(async (e) => {
     const copy = e.ctrlKey || e.altKey || e.metaKey || !d.sourceEditable;
     await transfer(copy ? "copy" : "move", d, target, { type: "end" });
   } else {
-    await submit(api("POST", "/api/ops/add", { target, videoIds: await dragVideoIds(d), position: { type: "end" }, label: d.label }));
+    await addTracks(target, await dragTracks(d), { type: "end" }, d.label);
   }
 }));
 
@@ -415,9 +426,10 @@ const CACHE_FRESH_SECONDS = 15;
 let openPlaylistRun = 0;
 async function openPlaylist(id, { refresh = false, keepSel = false } = {}) {
   const run = ++openPlaylistRun;
+  const readStartedAt = Date.now();
   const playlist = await api("GET", `/api/playlists/${encodeURIComponent(id)}` + (refresh ? "?refresh=true" : "")).catch((e) => { if (run === openPlaylistRun) toast(e.message, true); return null; });
   if (!playlist || run !== openPlaylistRun) return false;
-  showPlaylist(playlist, keepSel);
+  showPlaylist(playlist, keepSel, readStartedAt);
   if (Date.now() / 1000 - (playlist.fetched_at || 0) > CACHE_FRESH_SECONDS) revalidatePlaylist();
   return true;
 }
@@ -426,32 +438,86 @@ const jobsActive = () => [...S.jobs.values()].some((j) => ["queued", "running"].
 
 // The cache only makes opening instant: this picks up changes made in YouTube Music itself.
 async function revalidatePlaylist() {
-  const shown = S.current;
+  const shown = S.served;
   if (!shown || jobsActive()) return;
+  const readStartedAt = Date.now();
   const fresh = await api("GET", `/api/playlists/${encodeURIComponent(shown.id)}?refresh=true`).catch(() => null);
   // another playlist or an edit's result may have replaced the view while this was loading
-  if (!fresh || S.current !== shown || jobsActive()) return;
-  showPlaylist(fresh, true);
+  if (!fresh || S.served !== shown || jobsActive()) return;
+  showPlaylist(fresh, true, readStartedAt);
 }
 
-function showPlaylist(playlist, keepSel) {
+// Edits sent to the server that no playlist read has shown yet. Each one changes a track list the way its job
+// will, so the table shows an edit when it is made, and showPlaylist lays them, in the order they were sent, over
+// every server copy, so a reload after one job keeps the edits queued after it. The first read of its playlist
+// that starts after its job ended, done or failed, drops an edit: the table then shows what the server has.
+// An edit is {playlist, apply, mark, job, ended}:
+//   playlist: the id of the playlist it changes, or null for likes, which show in every playlist
+//   apply(tracks): the changed track list; gives the same list when the tracks already show the edit
+//   mark(track): "move", "remove", "rate" or "add" when the edit changes that row, else undefined
+//   job: the job id once the server took the edit; ended: the time the page saw that job end
+function startEdit(edit) {
+  S.edits.push({ job: null, ended: null, ...edit });
+  if (S.current && editConcerns(edit, S.current.id)) showEdits();
+  return S.edits[S.edits.length - 1];
+}
+
+function dropEdit(edit) {
+  S.edits = S.edits.filter((e) => e !== edit);
+  if (S.current && editConcerns(edit, S.current.id)) showEdits();
+}
+
+const editConcerns = (edit, playlistId) => edit.playlist === null || edit.playlist === playlistId;
+
+function withEdits(playlist) {
+  let tracks = playlist.tracks;
+  for (const e of S.edits) if (editConcerns(e, playlist.id)) tracks = e.apply(tracks);
+  return tracks === playlist.tracks ? playlist : { ...playlist, tracks };
+}
+
+// The kind of the newest unconfirmed edit that changes this row of the shown playlist, or undefined.
+function editMark(t) {
+  for (let k = S.edits.length - 1; k >= 0; k--) {
+    const e = S.edits[k];
+    const mark = editConcerns(e, S.current.id) ? e.mark(t) : undefined;
+    if (mark) return mark;
+  }
+  return undefined;
+}
+
+// Shows the served copy again with the edits as they stand now.
+function showEdits() {
+  const before = S.current;
+  S.current = withEdits(S.served);
+  const newKeyOf = rowKeyMapper(before.tracks, S.current.tracks);
+  S.sel = new Set([...S.sel].map(newKeyOf).filter(Boolean));
+  if (S.focusKey) S.focusKey = newKeyOf(S.focusKey);
+  const p = S.playlists.find((x) => x.id === S.current.id);
+  if (p && p.count !== S.current.tracks.length) { p.count = S.current.tracks.length; renderPlaylists(); }
+  // the header render empties the release-year lookup progress, which the lookup refills only at its next batch
+  const yearsProgress = $("#pl-years").textContent;
+  renderPlaylist();
+  $("#pl-years").textContent = yearsProgress;
+}
+
+// `readStartedAt`: when the read that returned `playlist` started; it drops the edits whose job ended before.
+function showPlaylist(playlist, keepSel, readStartedAt) {
   const id = playlist.id;
   const prevScroll = S.current && S.current.id === id ? $("#table-wrap").scrollTop : 0;
   const switched = !S.current || S.current.id !== id;
   const before = S.current;
-  S.current = playlist;
+  S.edits = S.edits.filter((e) => !(e.ended && e.ended <= readStartedAt && editConcerns(e, id)));
+  S.served = playlist;
+  S.current = withEdits(playlist);
   if (switched) { S.filter = ""; $("#tr-filter").value = ""; S.viewSort = null; S.focusKey = null; }
-  const newKeyOf = switched ? null : rowKeyMapper(before.tracks, playlist.tracks);
+  const newKeyOf = switched ? null : rowKeyMapper(before.tracks, S.current.tracks);
   if (!keepSel || switched) S.sel.clear();
   else S.sel = new Set([...S.sel].map(newKeyOf).filter(Boolean));
   if (!switched && S.focusKey) S.focusKey = newKeyOf(S.focusKey);
-  // a queued edit keeps its rows pending until its own job finishes
-  if (switched || !jobsActive()) S.pending.clear();
-  else S.pending = new Map([...S.pending].map(([k, kind]) => [newKeyOf(k), kind]).filter(([k]) => k));
   localStorage.setItem("reshelf.last", id);
   if (switched) { sidebarPrefs.openedAt[id] = Date.now(); saveSidebarPrefs(); }
   const p = S.playlists.find((x) => x.id === id);
-  if (p) { p.count = playlist.tracks.length; p.owned = playlist.owned; }
+  if (p) { p.count = S.current.tracks.length; p.owned = playlist.owned; }
   renderPlaylists();
   renderPlaylist();
   $("#table-wrap").scrollTop = switched ? 0 : prevScroll;
@@ -459,54 +525,59 @@ function showPlaylist(playlist, keepSel) {
   loadYears();
 }
 
-// Looks up the albums of the shown playlist whose release year is not cached yet: one read at a time, so a large
-// playlist never fires a burst of requests. Albums stay cached, so each is read once. The server sends one YouTube
-// request at a time, so the loop waits while an edit is queued or running: the edit waits for at most one lookup.
-// Every few albums, and at the end, the cached playlist is read again for the server's year-sort ranks; that
-// render, another playlist or a newer reply starts a new loop, which ends this one.
-const YEAR_LOOKUP_GAP_MS = 100;
-const EDIT_WAIT_POLL_MS = 250;
-const YEAR_LOOKUPS_PER_RELOAD = 20;
-const YEAR_LOOKUP_MAX_FAILURES_IN_ROW = 3;
+// Looks up the albums of the shown playlist whose release year is not cached yet, a batch per request. The server
+// reads a batch on connections of its own, several albums side by side, so edits and searches never wait for it.
+// Albums stay cached, so each is read once. At most every YEAR_RANKS_RELOAD_MS, and at the end, the cached
+// playlist is read again for the server's year-sort ranks; that render, another playlist or a newer reply starts
+// a new loop, which ends this one.
+const YEAR_LOOKUP_BATCH = 16;
+const YEAR_RANKS_RELOAD_MS = 10000;
+const YEAR_LOOKUP_MAX_FAILED_BATCHES_IN_ROW = 3;
 const failedAlbums = new Set();   // lookups that failed; retried only after a page reload
 let yearLookupRun = 0;
 async function loadYears() {
   const run = ++yearLookupRun;
-  const shown = S.current;
+  const shown = S.served;
   const pending = (shown.uncachedAlbums || []).filter((id) => !failedAlbums.has(id));
-  const todo = pending.slice(0, YEAR_LOOKUPS_PER_RELOAD);
-  if (!todo.length) return;
-  let failuresInRow = 0;
-  for (const [n, albumId] of todo.entries()) {
-    while (run === yearLookupRun && (jobsActive() || S.pending.size)) {
-      await new Promise((resolve) => setTimeout(resolve, EDIT_WAIT_POLL_MS));
-    }
+  if (!pending.length) return;
+  const started = Date.now();
+  let failedBatchesInRow = 0;
+  for (let done = 0; done < pending.length; done += YEAR_LOOKUP_BATCH) {
+    $("#pl-years").textContent = ` · looking up release years: ${pending.length - done} album(s) left`;
+    const batch = pending.slice(done, done + YEAR_LOOKUP_BATCH);
+    const reply = await api("POST", "/api/albums/lookup", { ids: batch })
+      .catch((e) => ({ years: {}, failed: Object.fromEntries(batch.map((id) => [id, e.message])) }));
     if (run !== yearLookupRun) return;
-    $("#pl-years").textContent = ` · looking up release years: ${pending.length - n} album(s) left`;
-    try {
-      const album = await api("GET", `/api/albums/${encodeURIComponent(albumId)}`);
-      failuresInRow = 0;
-      if (run === yearLookupRun) showAlbumYear(albumId, album.year);
-    } catch (e) {
-      failedAlbums.add(albumId);
-      if (++failuresInRow >= YEAR_LOOKUP_MAX_FAILURES_IN_ROW) {
-        if (run === yearLookupRun) { $("#pl-years").textContent = ""; toast(`Release year lookup stopped: ${e.message}`, true); }
-        return;
-      }
+    for (const [albumId, year] of Object.entries(reply.years)) showAlbumYear(albumId, year);
+    const failures = Object.values(reply.failed);
+    Object.keys(reply.failed).forEach((id) => failedAlbums.add(id));
+    failedBatchesInRow = failures.length === batch.length ? failedBatchesInRow + 1 : 0;
+    if (failedBatchesInRow >= YEAR_LOOKUP_MAX_FAILED_BATCHES_IN_ROW) {
+      $("#pl-years").textContent = "";
+      return toast(`Release year lookup stopped: ${failures[0]}`, true);
     }
-    await new Promise((resolve) => setTimeout(resolve, YEAR_LOOKUP_GAP_MS));
+    const more = done + YEAR_LOOKUP_BATCH < pending.length;
+    if (more && Date.now() - started >= YEAR_RANKS_RELOAD_MS && await showYearRanks(run, shown)) return;
   }
-  if (run !== yearLookupRun) return;
   $("#pl-years").textContent = "";
-  if (jobsActive() || S.drag) return;  // a finished job reloads the playlist anyway
+  await showYearRanks(run, shown);
+}
+
+// Shows the playlist again with the server's year-sort ranks, unless an edit or a drag is under way (a finished
+// job reloads the playlist anyway). True when it did, which starts a new lookup loop.
+async function showYearRanks(run, shown) {
+  if (jobsActive() || S.drag) return false;
+  const readStartedAt = Date.now();
   const fresh = await api("GET", `/api/playlists/${encodeURIComponent(shown.id)}`).catch(() => null);
-  if (fresh && run === yearLookupRun && S.current === shown && !jobsActive() && !S.drag) showPlaylist(fresh, true);
+  if (!fresh || run !== yearLookupRun || S.served !== shown || jobsActive() || S.drag) return false;
+  showPlaylist(fresh, true, readStartedAt);
+  return true;
 }
 
 // Fills the Year cells of the album's rows with the album's year field until the next reload brings the server's
-// parsed year and sort ranks.
+// parsed year and sort ranks. An edit may have copied a track, so both lists get the year.
 function showAlbumYear(albumId, year) {
-  for (const t of S.current.tracks) if (t.albumId === albumId) t.year = year;
+  for (const t of [...S.served.tracks, ...S.current.tracks]) if (t.albumId === albumId) t.year = year;
   for (const tr of $$("#tbody tr.row")) {
     if (S.current.tracks[+tr.dataset.i].albumId === albumId) tr.querySelector(".c-year").textContent = year;
   }
@@ -622,23 +693,24 @@ function finishRows() {
 }
 
 function rowHtml({ t, i, key }) {
+  const mark = editMark(t);
   return `
-    <tr class="row${S.sel.has(key) ? " sel" : ""}${S.focusKey === key ? " focus" : ""}${t.available ? "" : " unavail"}${S.pending.has(key) ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="true">
-      <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}></td>
+    <tr class="row${S.sel.has(key) ? " sel" : ""}${S.focusKey === key ? " focus" : ""}${t.available ? "" : " unavail"}${mark && mark !== "rate" ? " pending" : ""}" data-key="${esc(key)}" data-i="${i}" draggable="${!t.adding}">
+      <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}${t.adding ? " disabled" : ""}></td>
       <td class="c-n"><span class="n">${i + 1}</span><button class="play" tabindex="-1" title="Play in YouTube Music (new tab)">▶</button></td>
       <td class="c-title"><div class="t-cell">${img(t.thumb)}<span class="t-title" title="${esc(t.title)}">${esc(t.title)}${t.explicit ? `<span class="badge e">E</span>` : ""}${typeBadge(t.videoType)}</span></div></td>
       <td class="c-artist" title="${esc(t.artists)}">${artistLinksHtml(t)}</td>
       <td class="c-album" title="${esc(t.album)}">${albumLinkHtml(t)}</td>
       <td class="c-year">${esc(t.year ?? "")}</td>
-      <td class="c-like">${heartCell(t, key)}</td>
+      <td class="c-like">${heartCell(t, mark)}</td>
       <td class="c-dur">${t.duration ? fmtDur(t.duration) : ""}</td>
     </tr>`;
 }
 
-function heartCell(t, key) {
-  if (S.pending.get(key) === "rate") return `<span class="spinner" title="Updating the like on YouTube Music"></span>`;
+function heartCell(t, mark) {
   const liked = t.likeStatus === "LIKE";
-  return `<button class="heart${liked ? " liked" : ""}" title="${liked ? "Unlike" : "Like"}">${liked ? "♥" : "♡"}</button>`;
+  const saving = mark === "rate" ? " · saving to YouTube Music" : "";
+  return `<button class="heart${liked ? " liked" : ""}${saving ? " saving" : ""}" title="${liked ? "Unlike" : "Like"}${saving}">${liked ? "♥" : "♡"}</button>`;
 }
 
 // Toasts sit above the selection bar, which wraps to several rows in narrow windows.
@@ -664,6 +736,8 @@ function updateSelbar(rows = visibleRows()) {
 }
 
 function syncSelClasses() {
+  // a row still being added has no entry on the server yet, so no action could take it
+  for (const t of S.current?.tracks || []) if (t.adding) S.sel.delete(t.setVideoId);
   for (const tr of $$("#tbody tr.row")) {
     const on = S.sel.has(tr.dataset.key);
     tr.classList.toggle("sel", on);
@@ -709,7 +783,7 @@ $("#viewsort-apply").onclick = guard(async () => {
   const vs = S.viewSort;
   if (!await confirmReorder(viewSortLabel(vs))) return;
   const reverse = vs.key === "pos";
-  await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key: reverse ? "reverse" : vs.key, descending: !reverse && vs.desc }));
+  await submit(jobRequest("/api/ops/sort", { playlist: S.current.id, key: reverse ? "reverse" : vs.key, descending: !reverse && vs.desc }));
   S.viewSort = null;
   renderRows();
 });
@@ -727,7 +801,7 @@ $("#tbody").addEventListener("click", (e) => {
   if (!tr) return;
   const key = tr.dataset.key;
   e.target.closest("button")?.blur();  // a focused button would keep arrow keys and Space from the rows
-  if (e.target.closest(".heart")) { S.focusKey = key; rateTrack(+tr.dataset.i, key); return; }
+  if (e.target.closest(".heart")) { S.focusKey = key; rateTrack(+tr.dataset.i); return; }
   if (e.target.closest(".play")) { S.focusKey = key; playTrack(+tr.dataset.i); return; }
   const isBox = e.target.matches("input[type=checkbox]");
   if (e.shiftKey && S.focusKey) {
@@ -839,11 +913,51 @@ const removeSelected = guard(async () => {
   if (!items.length) return;
   const what = items.length === 1 ? `“${items[0].t.title}”` : `${items.length} tracks`;
   if (!await askConfirm({ title: `Remove ${what} from “${S.current.title}”?`, text: "A snapshot is saved first, so this can be undone from History.", ok: "Remove", danger: true })) return;
-  items.forEach((r) => S.pending.set(r.key, "remove"));
-  renderRows();
-  await submit(api("POST", "/api/ops/remove", { items: { [S.current.id]: items.map((r) => r.t.setVideoId) }, label: `Remove ${what}` }));
+  const setIds = items.map((r) => r.t.setVideoId);
+  const edit = entriesEdit(S.current.id, setIds, "remove", withoutEntries(setIds));
+  await submit(jobRequest("/api/ops/remove", { items: { [S.current.id]: setIds }, label: `Remove ${what}` }), edit);
   S.sel.clear();
 });
+
+// Starts an edit of `playlist` that marks the entries `setIds` with `kind` and changes the tracks by `apply`.
+function entriesEdit(playlist, setIds, kind, apply) {
+  const ids = new Set(setIds);
+  return startEdit({ playlist, apply, mark: (t) => (ids.has(t.setVideoId) ? kind : undefined) });
+}
+
+// The apply of an edit that takes the entries `setIds` out of a playlist.
+function withoutEntries(setIds) {
+  const ids = new Set(setIds);
+  return (tracks) => tracks.filter((t) => !ids.has(t.setVideoId));
+}
+
+// Starts an edit that puts rows for `tracks` into `playlist` at `position`, marked "add" and flagged `adding` until
+// the job's reload brings the real entries. Without `allowDuplicates` it leaves out the videos the playlist has
+// already, as the server does.
+let addingRowCount = 0;
+function addingEdit(playlist, tracks, position, allowDuplicates = false) {
+  const rows = tracks.map((t) => ({ ...t, setVideoId: `adding:${++addingRowCount}`, adding: true }));
+  const ids = new Set(rows.map((t) => t.setVideoId));
+  const apply = (current) => {
+    const present = new Set(current.map((t) => t.videoId));
+    const added = [];
+    for (const t of rows) {
+      if (!allowDuplicates && present.has(t.videoId)) continue;
+      present.add(t.videoId);
+      added.push(t);
+    }
+    return moveBlock([...current, ...added], ids, position);
+  };
+  return startEdit({ playlist, apply, mark: (t) => (ids.has(t.setVideoId) ? "add" : undefined) });
+}
+
+// Starts an edit that gives the videos `videoIds` the like status `rating` ("LIKE" or "INDIFFERENT") in every
+// playlist. Liked Music keeps its rows until the job's reload.
+function ratingEdit(videoIds, rating) {
+  const ids = new Set(videoIds);
+  const rated = (t) => (ids.has(t.videoId) && t.likeStatus !== rating ? { ...t, likeStatus: rating } : t);
+  return startEdit({ playlist: null, apply: (tracks) => tracks.map(rated), mark: (t) => (ids.has(t.videoId) ? "rate" : undefined) });
+}
 
 const rateSelected = guard(async (rating) => {
   const items = selectedEntries();
@@ -855,19 +969,17 @@ const rateSelected = guard(async (rating) => {
     : `${one ? "It is" : "They are"} taken out of Liked Music.`;
   const verb = rating === "LIKE" ? "Like" : "Unlike";
   if (!await askConfirm({ title: `${verb} ${what} on YouTube Music?`, text: effect, ok: verb })) return;
-  items.forEach((r) => S.pending.set(r.key, "rate"));
-  renderRows();
-  await submit(api("POST", "/api/ops/rate", { videoIds: items.map((r) => r.t.videoId), rating }));
+  const videoIds = items.map((r) => r.t.videoId);
+  await submit(jobRequest("/api/ops/rate", { videoIds, rating }), ratingEdit(videoIds, rating));
 });
 
-// The heart toggles one track without a confirm, as in YouTube Music; the selection stays as it is.
-const rateTrack = guard(async (i, key) => {
+// The heart toggles one track without a confirm, as in YouTube Music; the selection stays as it is. A click while
+// the last one is saving queues the opposite rating after it.
+const rateTrack = guard(async (i) => {
   const t = S.current.tracks[i];
-  if (!t || S.pending.has(key)) return;
+  if (!t) return;
   const rating = t.likeStatus === "LIKE" ? "INDIFFERENT" : "LIKE";
-  S.pending.set(key, "rate");
-  renderRows();
-  await submit(api("POST", "/api/ops/rate", { videoIds: [t.videoId], rating }));
+  await submit(jobRequest("/api/ops/rate", { videoIds: [t.videoId], rating }), ratingEdit([t.videoId], rating));
 });
 
 $("#sort-select").onchange = guard(async (e) => {
@@ -876,7 +988,7 @@ $("#sort-select").onchange = guard(async (e) => {
   if (!v) return;
   // a shuffle is drawn on the server, so it has no preview
   if (v === "shuffle") {
-    if (await confirmReorder("in random order")) await submit(api("POST", "/api/ops/sort", { playlist: S.current.id, key: "shuffle" }));
+    if (await confirmReorder("in random order")) await submit(jobRequest("/api/ops/sort", { playlist: S.current.id, key: "shuffle" }));
     return;
   }
   const [key, dir] = v.split("-");
@@ -885,10 +997,12 @@ $("#sort-select").onchange = guard(async (e) => {
 });
 
 async function transfer(mode, d, target, position, allowDuplicates = false) {
+  const targetEdit = addingEdit(target, d.tracks, position, allowDuplicates);
   if (mode === "move") {
-    return submit(api("POST", "/api/ops/move", { source: d.source, setVideoIds: d.refs, target, position, allowDuplicates }));
+    const sourceEdit = entriesEdit(d.source, d.refs, "move", withoutEntries(d.refs));
+    return submit(jobRequest("/api/ops/move", { source: d.source, setVideoIds: d.refs, target, position, allowDuplicates }), sourceEdit, targetEdit);
   }
-  return submit(api("POST", "/api/ops/copy", { source: d.source, refs: d.videoRefs, target, position, allowDuplicates }));
+  return submit(jobRequest("/api/ops/copy", { source: d.source, refs: d.videoRefs, target, position, allowDuplicates }), targetEdit);
 }
 
 function selectionPayload() {
@@ -899,6 +1013,7 @@ function selectionPayload() {
     sourceEditable: S.current.owned,
     refs: items.map((r) => r.t.setVideoId).filter(Boolean),
     keys: items.map((r) => r.key),
+    tracks: items.map((r) => r.t),
     videoRefs: items.map((r) => "vid:" + r.t.videoId),
     count: items.length,
   };
@@ -906,16 +1021,54 @@ function selectionPayload() {
 
 async function reposition(keys, position) {
   if (!keys.length) return;
-  // optimistic local reorder, confirmed by the reload when the job finishes
-  const tr = S.current.tracks;
-  const moving = tr.filter((t) => keys.includes(t.setVideoId));
-  const rest = tr.filter((t) => !keys.includes(t.setVideoId));
-  let idx = position.type === "top" ? 0 : rest.length;
-  if (position.type === "before") { const j = rest.findIndex((t) => t.setVideoId === position.before); if (j >= 0) idx = j; }
-  S.current.tracks = [...rest.slice(0, idx), ...moving, ...rest.slice(idx)];
-  keys.forEach((k) => S.pending.set(k, "move"));
-  renderRows();
-  await submit(api("POST", "/api/ops/move", { source: S.current.id, setVideoIds: keys, target: S.current.id, position }));
+  const edit = entriesEdit(S.current.id, keys, "move", (tracks) => moveBlock(tracks, keys, position));
+  await submit(jobRequest("/api/ops/move", { source: S.current.id, setVideoIds: keys, target: S.current.id, position }), edit);
+}
+
+// The tracks with the entries `setIds` moved, in their order, to `position` ({type: "top" | "end" | "before",
+// before: setVideoId}) among the others, as the server moves them. A "before" entry that is gone means the end.
+function moveBlock(tracks, setIds, position) {
+  const ids = new Set(setIds);
+  const moving = tracks.filter((t) => ids.has(t.setVideoId));
+  const rest = tracks.filter((t) => !ids.has(t.setVideoId));
+  let at = position.type === "top" ? 0 : rest.length;
+  if (position.type === "before") {
+    const anchor = rest.findIndex((t) => t.setVideoId === position.before);
+    if (anchor >= 0) at = anchor;
+  }
+  return [...rest.slice(0, at), ...moving, ...rest.slice(at)];
+}
+
+// Rows of a .pick-list: the playlists whose title contains the filter text, the one with id `chosenId` marked.
+function pickListHtml(playlists, filterText, chosenId) {
+  const q = fold(filterText);
+  return playlists.filter((p) => !q || fold(p.title).includes(q)).map((p) =>
+    `<div class="pick${chosenId === p.id ? " on" : ""}" data-id="${esc(p.id)}"><span>${esc(p.title)}</span><span class="pl-count">${p.count ?? ""}</span></div>`).join("") || `<div class="pad muted">No editable playlists match.</div>`;
+}
+
+// Chooses the playlist the panel adds to by opening it: the panel's missing counts and every ＋ then use it.
+// Enter in the filter picks the first match.
+function panelTargetDialog() {
+  const targets = S.playlists.filter(isEditable);
+  openModal(`
+    <div class="modal-head"><h2>Add to playlist…</h2><button class="icon-btn" data-close>✕</button></div>
+    <div class="modal-body">
+      <input type="search" id="tg-filter" placeholder="Filter playlists" style="width:100%" autocomplete="off">
+      <div class="pick-list" id="tg-list"></div>
+    </div>
+    <div class="modal-foot"><button class="btn ghost" id="tg-new">＋ New playlist…</button><span class="grow"></span><button class="btn" data-close>Cancel</button></div>`, "narrow");
+  const draw = () => { $("#tg-list").innerHTML = pickListHtml(targets, $("#tg-filter").value, S.current?.id); };
+  draw();
+  $("#tg-filter").oninput = draw;
+  $("#tg-filter").onkeydown = (e) => { if (e.key === "Enter") $("#tg-list .pick")?.click(); };
+  $("#tg-filter").focus();
+  $("#tg-list").onclick = (e) => {
+    const pick = e.target.closest(".pick");
+    if (!pick) return;
+    closeModal();
+    openPlaylist(pick.dataset.id);
+  };
+  $("#tg-new").onclick = () => newPlaylistDialog();
 }
 
 function transferDialog(mode) {
@@ -936,11 +1089,7 @@ function transferDialog(mode) {
       </div>
     </div>
     <div class="modal-foot"><button class="btn ghost grow-left" id="tg-new">＋ New playlist…</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="tg-go" disabled>${mode === "move" ? "Move" : "Copy"}</button></div>`, "narrow");
-  const draw = () => {
-    const q = fold($("#tg-filter").value);
-    $("#tg-list").innerHTML = targets.filter((p) => !q || fold(p.title).includes(q)).map((p) =>
-      `<div class="pick${chosen === p.id ? " on" : ""}" data-id="${esc(p.id)}"><span>${esc(p.title)}</span><span class="pl-count">${p.count ?? ""}</span></div>`).join("") || `<div class="pad muted">No editable playlists match.</div>`;
-  };
+  const draw = () => { $("#tg-list").innerHTML = pickListHtml(targets, $("#tg-filter").value, chosen); };
   draw();
   $("#tg-filter").oninput = draw;
   $("#tg-filter").focus();
@@ -948,7 +1097,6 @@ function transferDialog(mode) {
   $("#tg-list").ondblclick = (e) => { if (e.target.closest(".pick")) $("#tg-go").click(); };
   const start = async (target, position, dupes = false) => {
     closeModal();
-    if (mode === "move") { d.keys.forEach((k) => S.pending.set(k, "move")); renderRows(); }
     await transfer(mode, d, target, position, dupes);
   };
   $("#tg-new").onclick = () => newPlaylistDialog((id) => start(id, { type: "end" }));
@@ -990,7 +1138,7 @@ function setDrag(e, payload) {
   e.dataTransfer.setData(DRAG_MIME, "1");
   e.dataTransfer.setData("text/plain", payload.label || `${payload.count} track(s)`);
   const ghost = document.createElement("div");
-  ghost.textContent = payload.kind === "entries" ? `${payload.count} track${payload.count > 1 ? "s" : ""}` : (payload.label || `${payload.videoIds.length} track(s)`);
+  ghost.textContent = payload.kind === "entries" ? `${payload.count} track${payload.count > 1 ? "s" : ""}` : (payload.label || `${payload.tracks.length} track(s)`);
   Object.assign(ghost.style, { position: "fixed", top: "-100px", padding: "6px 12px", background: "#6e8cff", color: "#fff", borderRadius: "999px", font: "600 13px system-ui" });
   document.body.append(ghost);
   e.dataTransfer.setDragImage(ghost, 10, 10);
@@ -1049,6 +1197,10 @@ $("#tbody").addEventListener("drop", guard(async (e) => {
   let anchorTrack;
   if (!after) anchorTrack = S.current.tracks[i];
   else { const vi = rows.findIndex((r) => r.i === i); anchorTrack = rows[vi + 1] ? rows[vi + 1].t : S.current.tracks[i + 1]; }
+  // a row still being added has no entry on the server yet: the first real entry after it is the anchor
+  if (anchorTrack && anchorTrack.adding) {
+    anchorTrack = S.current.tracks.slice(S.current.tracks.indexOf(anchorTrack)).find((t) => !t.adding);
+  }
   const position = anchorTrack ? { type: "before", before: anchorTrack.setVideoId } : { type: "end" };
   await dropInto(position, e);
 }));
@@ -1069,19 +1221,25 @@ async function dropInto(position, e) {
     const copy = e.ctrlKey || e.altKey || e.metaKey || !d.sourceEditable;
     return transfer(copy ? "copy" : "move", d, S.current.id, position);
   }
-  return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds: await dragVideoIds(d), position, label: d.label }));
+  return addTracks(S.current.id, await dragTracks(d), position, d.label);
 }
 
-// Videos of a "tracks" drag; an album drag carries only its search cache key, so its tracks load here.
-async function dragVideoIds(d) {
-  if (d.videoIds) return d.videoIds;
-  return (await albumTracks(d.albumKey)).map((t) => t.videoId);
+// Tracks of a "tracks" drag; an album drag carries only its search cache key, so its tracks load here.
+async function dragTracks(d) {
+  return d.tracks || albumTracks(d.albumKey);
+}
+
+// Adds `tracks` to the playlist `target` at `position`; their rows show there at once.
+function addTracks(target, tracks, position, label) {
+  const edit = addingEdit(target, tracks, position);
+  return submit(jobRequest("/api/ops/add", { target, videoIds: tracks.map((t) => t.videoId), position, label }), edit);
 }
 
 function setPanelOpen(open) {
   $("#layout").classList.toggle("no-panel", !open);
   $("#btn-panel").setAttribute("aria-pressed", String(open));
   localStorage.setItem("reshelf.panel", open ? "1" : "0");
+  placeNotices();
 }
 $("#btn-panel").onclick = () => setPanelOpen($("#layout").classList.contains("no-panel"));
 setPanelOpen(localStorage.getItem("reshelf.panel") !== "0");
@@ -1462,13 +1620,14 @@ function updateAddAllMissing() {
   if (!box) return;
   const releases = visibleReleases();
   const loaded = releases.filter((r) => searchCache.get(r.browseId)?.tracks).length;
+  const targetButton = `<button class="select-btn" data-disco="target" title="Choose the playlist to add to">${esc(S.current?.title ?? "Choose a playlist")}</button>`;
   let html;
-  if (!S.current) html = `<span class="muted small">Open a playlist to see what it lacks</span>`;
+  if (!S.current) html = `${targetButton}<span class="muted small">to see what it lacks</span>`;
   else if (loaded < releases.length) html = `<span class="muted small">Checking releases… ${loaded} of ${releases.length}</span>`;
   else {
     const n = allMissingTracks().length;
-    html = n ? `<button class="btn small primary" data-disco="addmissing">＋ Add all missing (${n})</button><span class="muted small">to “${esc(S.current.title)}”</span>`
-      : `<span class="ok-text small">✓ “${esc(S.current.title)}” has every song shown</span>`;
+    html = n ? `<button class="btn small primary" data-disco="addmissing">＋ Add all missing (${n})</button><span class="muted small">to</span>${targetButton}`
+      : `<span class="ok-text small">✓ Every song shown is in</span>${targetButton}`;
   }
   box.innerHTML = html;
 }
@@ -1476,7 +1635,7 @@ function updateAddAllMissing() {
 function addTracksToCurrent(tracks, label) {
   if (!S.current || !S.current.owned) return toast("Open one of your own playlists first", true);
   if (!tracks.length) return toast("Nothing missing");
-  return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds: tracks.map((t) => t.videoId), position: insertPosition(), label }));
+  return addTracks(S.current.id, tracks, insertPosition(), label);
 }
 
 $("#results").addEventListener("click", (e) => {
@@ -1490,6 +1649,7 @@ $("#results").addEventListener("click", (e) => {
   if (action === "back") return panelBack();
   if (action === "refresh") return openArtist(S.artist.browseId, { refresh: true });
   if (action === "addmissing") return guard(addTracksToCurrent)(allMissingTracks(), `missing songs of ${S.artist.name}`);
+  if (action === "target") return panelTargetDialog();
   if (action === "order") discoPrefs.newestFirst = !discoPrefs.newestFirst;
   if (action === "compact") discoPrefs.unfolded = false;
   if (action === "unfolded") discoPrefs.unfolded = true;
@@ -1521,18 +1681,18 @@ $("#results").addEventListener("click", guard(async (e) => {
   }
   if (add || addTrack || addAll) {
     if (!S.current || !S.current.owned) return toast("Open one of your own playlists first", true);
-    let videoIds, label;
+    let tracks, label;
     if (addTrack) {
       const [ai, ti] = addTrack.dataset.addt.split(":");
       const t = (await albumTracks(ai))[+ti];
-      videoIds = [t.videoId]; label = t.title;
+      tracks = [t]; label = t.title;
     } else {
       const key = (add || addAll).dataset.add ?? addAll.dataset.addall;
       const r = searchCache.get(key);
-      if (r.type === "album") { const tr = await albumTracks(key); videoIds = tr.map((t) => t.videoId); label = `${releaseWord(r)} “${r.title}”`; }
-      else { videoIds = [r.videoId]; label = `“${r.title}”`; }
+      if (r.type === "album") { tracks = await albumTracks(key); label = `${releaseWord(r)} “${r.title}”`; }
+      else { tracks = [r]; label = `“${r.title}”`; }
     }
-    return submit(api("POST", "/api/ops/add", { target: S.current.id, videoIds, position: insertPosition(), label }));
+    return addTracks(S.current.id, tracks, insertPosition(), label);
   }
   const item = e.target.closest(".r-item.album");
   if (item) {
@@ -1557,19 +1717,30 @@ $("#results").addEventListener("dragstart", (e) => {
   if (el.dataset.at) {
     const [ai, ti] = el.dataset.at.split(":");
     const t = searchCache.get(ai).tracks[+ti];
-    return setDrag(e, { kind: "tracks", videoIds: [t.videoId], label: `“${t.title}”` });
+    return setDrag(e, { kind: "tracks", tracks: [t], label: `“${t.title}”` });
   }
   const r = searchCache.get(el.dataset.r);
   if (r.type === "album") {
-    // tracks may not be loaded yet: the drop loads them (dragVideoIds)
+    // tracks may not be loaded yet: the drop loads them (dragTracks)
     return setDrag(e, { kind: "tracks", albumKey: el.dataset.r, label: `${releaseWord(r)} “${r.title}”` });
   }
-  setDrag(e, { kind: "tracks", videoIds: [r.videoId], label: `“${r.title}”` });
+  setDrag(e, { kind: "tracks", tracks: [r], label: `“${r.title}”` });
 });
 
-async function submit(promise) {
+// A request that starts a job: `body` posted to `path` when submit calls it. Build it when the user acts, so it
+// keeps the playlist and position of that moment.
+const jobRequest = (path, body) => () => api("POST", path, body);
+
+// Starts a job with `request()` (jobRequest) once every request of an earlier call has been answered: requests
+// sent side by side could reach the server's job queue in another order than the edits the table shows.
+// `edits`: the edits (startEdit) the table shows for the job.
+let lastJobRequest = Promise.resolve();
+async function submit(request, ...edits) {
+  const sent = lastJobRequest.then(request);
+  lastJobRequest = sent.catch(() => {});
   let job;
-  try { job = await promise; } catch (e) { S.pending.clear(); if (S.current) renderRows(); throw e; }
+  try { job = await sent; } catch (e) { edits.forEach(dropEdit); throw e; }
+  edits.forEach((edit) => { edit.job = job.id; });
   S.jobs.set(job.id, job);
   renderDock();
   if (job.kind === "rate") renderPlaylists();
@@ -1619,7 +1790,7 @@ function resultToast(j) {
 
 // `touchesLikes`: the undo changes ratings, so Liked Music shows its spinner until it is re-read.
 const undoOp = guard(async (opId, touchesLikes) => {
-  const job = await submit(api("POST", `/api/history/${opId}/undo`));
+  const job = await submit(jobRequest(`/api/history/${opId}/undo`));
   if (touchesLikes) { job.touchesLikes = true; renderPlaylists(); }
 });
 
@@ -1628,11 +1799,16 @@ async function onJobFinished(j) {
   else if (j.status === "failed") toast(`${j.title} failed: ${j.error}`, true);
   // a rating change touches only Liked Music, but the hearts of every playlist show it
   const ratingChanged = j.kind === "rate" || j.touchesLikes;
-  if (S.current && ((j.touched || []).includes(S.current.id) || ratingChanged)) await openPlaylist(S.current.id, { keepSel: ["reposition", "sort", "add", "rate", "undo"].includes(j.kind) });
-  else if (S.pending.size) {
-    if (!jobsActive()) S.pending.clear();
-    if (S.current) await openPlaylist(S.current.id, { keepSel: true });
+  const ownEdits = S.edits.filter((e) => e.job === j.id);
+  const endedAt = Date.now();
+  ownEdits.forEach((e) => { e.ended = endedAt; });
+  // the reload drops this job's edits; a selection made while it ran stays, its removed rows leave it
+  const showsEdit = S.current && ownEdits.some((e) => editConcerns(e, S.current.id));
+  if (S.current && ((j.touched || []).includes(S.current.id) || ratingChanged || showsEdit)) {
+    await openPlaylist(S.current.id, { keepSel: showsEdit || ["reposition", "sort", "add", "rate", "undo"].includes(j.kind) });
   }
+  // an ended edit of a playlist not shown is not needed: opening it reads the copy the job left in the cache
+  S.edits = S.edits.filter((e) => !e.ended || (S.current && editConcerns(e, S.current.id)));
   if ((j.touched || []).length) { try { await loadPlaylists(false); } catch {} }
   if (j.kind === "rate" || j.touchesLikes) { j.settled = true; renderPlaylists(); }
   if (j.kind === "dupes" && j.status === "done") showDupesResult(j.result);
@@ -1679,8 +1855,9 @@ function openModal(html, cls = "") {
   m.innerHTML = html;
   old.replaceWith(m);
   $("#modal-bg").hidden = false;
+  placeNotices();
 }
-function closeModal() { $("#modal-bg").hidden = true; $("#modal").innerHTML = ""; }
+function closeModal() { $("#modal-bg").hidden = true; $("#modal").innerHTML = ""; placeNotices(); }
 $("#modal-bg").addEventListener("click", (e) => { if (e.target.id === "modal-bg" || e.target.closest("[data-close]")) closeModal(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal-bg").hidden && $("#confirm-bg").hidden) closeModal(); });
 
@@ -1695,6 +1872,7 @@ function askConfirm({ title, text = "", ok = "OK", danger = false }) {
       <div class="modal-foot"><button class="btn" data-answer="no">Cancel</button><button class="btn primary${danger ? " danger" : ""}" data-answer="yes">${esc(ok)}</button></div>
     </div>`;
   bg.hidden = false;
+  placeNotices();
   bg.querySelector("[data-answer=yes]").focus();
   return new Promise((resolve) => {
     const answer = (yes) => {
@@ -1702,6 +1880,7 @@ function askConfirm({ title, text = "", ok = "OK", danger = false }) {
       bg.onclick = null;
       bg.hidden = true;
       bg.innerHTML = "";
+      placeNotices();
       resolve(yes);
     };
     // capture phase: Escape answers here and never reaches the dialog behind or the track list
@@ -1743,7 +1922,7 @@ $("#btn-dupes").onclick = () => {
     if (!playlists.length) return toast("Pick at least one playlist", true);
     const body = { playlists, scope: $("input[name=scope]:checked").value, fuzzy: $("#dp-fuzzy").checked, refresh: $("#dp-refresh").checked };
     closeModal();
-    await submit(api("POST", "/api/dupes/scan", body));
+    await submit(jobRequest("/api/dupes/scan", body));
     scanToast = toast("Scanning… results open when done");
   });
 };
@@ -1808,7 +1987,7 @@ function showDupesResult(res) {
     }
     if (!await askConfirm({ title: `Remove ${n} track entr${n === 1 ? "y" : "ies"} from ${Object.keys(items).length} playlist(s)?`, text: "Snapshots are saved first.", ok: "Remove", danger: true })) return;
     closeModal();
-    await submit(api("POST", "/api/ops/remove", { items, label: `Remove ${n} duplicate(s)` }));
+    await submit(jobRequest("/api/ops/remove", { items, label: `Remove ${n} duplicate(s)` }));
   });
 }
 
@@ -1857,7 +2036,7 @@ const showHistory = guard(async (onlyCurrent) => {
     } else if (restore) {
       if (!await askConfirm({ title: `Restore “${restore.dataset.title}”?`, text: `It goes back to how it was at ${restore.dataset.time}. Its current state is snapshotted first.`, ok: "Restore" })) return;
       closeModal();
-      await submit(api("POST", `/api/snapshots/${restore.dataset.restore}/restore`));
+      await submit(jobRequest(`/api/snapshots/${restore.dataset.restore}/restore`));
     }
   }));
 });
@@ -1927,7 +2106,7 @@ $("#pl-history").onclick = () => showHistory(true);
 
 $("#btn-backup").onclick = guard(async () => {
   if (!await askConfirm({ title: "Export every playlist?", text: "Every playlist is read fresh from YouTube Music into a JSON file, which is also saved in the data folder.", ok: "Export" })) return;
-  await submit(api("POST", "/api/backup"));
+  await submit(jobRequest("/api/backup"));
 });
 
 let findTimer = null;

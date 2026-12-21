@@ -7,8 +7,10 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 
 ## Run and install
 
-- The `music-reshelf` command is a pipx editable install of this folder (`pipx install --force --editable .`). It runs
-  from the source, so front-end changes show on a browser reload; Python changes need a restart of `music-reshelf`.
+- The `music-reshelf` command is a pipx install of the release from PyPI, so it runs released code, not this folder.
+  To run the source, start `~/.local/share/pipx/venvs/music-reshelf/bin/python -m music_reshelf` with
+  `PYTHONPATH=<repository>` (`.claude/launch.json` does);
+  front-end changes then show on a browser reload, Python changes need a restart.
 - The user's own instance runs on port 8765 against their real account, with data in `~/.music-reshelf`
   (`browser.json` credentials, `cache.db`). Never send edit requests to it and never touch `browser.json`. Read-only
   API calls are fine for diagnosis: GET the page, take the token from `window.RESHELF = { token: "..." }`, send it as
@@ -81,6 +83,21 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
 
 - Every edit goes through `Library` in `service.py`: fresh read, snapshot, paced writes, read back and verify. New
   operations follow the same pattern and run as jobs on the single worker in `jobs.py`.
+- `Library` holds three sets of YouTube connections, built in `State.connect` (`server.py`), sized in `Config`:
+  `backend`, the one edit connection, so writes apply in order; `interactive` (3), for reads the user waits for
+  (search, artist, album, opening a playlist); `background` (4), for release-year lookups (`lookup_albums`, served by
+  `POST /api/albums/lookup`). One `YTMBackend` runs one request at a time (its lock in `_call`), so a slow read
+  holds only its own connection. Background lookups: 4 connections read about 5 times as many albums per second as
+  1; 8 added little. Every request times out after 10 s (`request_timeout_s`); `_call` retries reads, and a write
+  that was sent fails instead, since a repeat could apply it twice.
+- Parallel reads of one playlist can end out of order: `_fresh` keeps a read only when it started after the cached
+  copy's read (`_cached_read_started`), else returns the cached copy.
+- A job's first read reuses the previous job's verify read of the same playlist when that job ended `done` and the
+  read is under `verified_read_reuse_seconds` (1 s, monotonic clock) old (`_start_read`): each queued edit after the
+  first costs one full read instead of two. Any read on the edit connection drops the kept read.
+- The page shows an edit before its job runs: `S.edits` in `app.js` (`startEdit`, `withEdits`, `editMark`) lays
+  each sent edit over every server copy of the playlist, in order, until the first read that starts after its job
+  ended; a failed job's reload thus puts the table back. Moved and added rows show faded (`pending`) meanwhile.
 - YouTube reads after an edit can show an older order for several seconds and are not monotonic (a later read can
   be older than an earlier one); `_read_back` in `service.py` polls for the expected order. Moves go 25 per
   `browse/edit_playlist` request; a move with no successor goes to the end. `tools/move_experiment.py` checks

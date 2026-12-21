@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, signin
-from .backend import AuthError, BackendError, YTMBackend, setup_browser_auth
+from .backend import AuthError, BackendError, BackendPool, YTMBackend, setup_browser_auth
 from .config import Config
 from .jobs import JobManager
 from .launcher import helper_folder
@@ -55,13 +55,20 @@ class State:
             if cfg.demo:
                 from .fake import FakeBackend
                 backend: Any = FakeBackend(latency=0.03)
+                interactive = BackendPool([backend] * cfg.interactive_connections)
+                background = BackendPool([backend] * cfg.background_connections)
             else:
-                backend = YTMBackend(cfg.auth_file, write_interval=cfg.write_interval_s,
-                                     read_interval=cfg.read_interval_s, retries=cfg.retries,
-                                     add_batch=cfg.add_batch, remove_batch=cfg.remove_batch,
-                                     move_batch=cfg.move_batch, read_lag_seconds=cfg.read_lag_s)
+                def connection() -> YTMBackend:
+                    return YTMBackend(cfg.auth_file, write_interval=cfg.write_interval_s,
+                                      read_interval=cfg.read_interval_s, retries=cfg.retries,
+                                      add_batch=cfg.add_batch, remove_batch=cfg.remove_batch,
+                                      move_batch=cfg.move_batch, read_lag_seconds=cfg.read_lag_s,
+                                      timeout_seconds=cfg.request_timeout_s)
+                backend = connection()
+                interactive = BackendPool([connection() for _ in range(cfg.interactive_connections)])
+                background = BackendPool([connection() for _ in range(cfg.background_connections)])
             self.account = backend.whoami()
-            self.lib = Library(backend, self.store, self.jobs, cfg)
+            self.lib = Library(backend, self.store, self.jobs, cfg, interactive=interactive, background=background)
             self.auth_error = ""
         except (AuthError, BackendError) as e:
             self.lib = None
@@ -197,6 +204,10 @@ def create_app(cfg: Config, update_check: UpdateCheck | None = None) -> FastAPI:
     @app.get("/api/albums/{browse_id}")
     def album(browse_id: str, refresh: bool = False) -> dict[str, Any]:
         return lib().album(browse_id, refresh)
+
+    @app.post("/api/albums/lookup")
+    def albums_lookup(ids: list[str] = Body(..., embed=True)) -> dict[str, Any]:
+        return lib().lookup_albums(ids)
 
     @app.get("/api/artists/{channel_id}")
     def artist(channel_id: str, refresh: bool = False) -> dict[str, Any]:

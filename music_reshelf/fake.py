@@ -145,6 +145,8 @@ class FakeBackend:
         return self.albums[bid]
 
     def _tick(self, name: str) -> None:
+        """Records the call and waits out its latency; called before taking the lock, so calls from several
+        threads wait side by side, like requests on separate YouTube connections."""
         self.calls.append(name)
         if self.latency:
             time.sleep(self.latency)
@@ -167,14 +169,14 @@ class FakeBackend:
         return "Demo account"
 
     def list_playlists(self) -> list[PlaylistInfo]:
+        self._tick("list_playlists")
         with self._lock:
-            self._tick("list_playlists")
             return [PlaylistInfo(id=p, title=self.playlists[p]["title"], count=len(self.playlists[p]["entries"]))
                     for p in self.order]
 
     def get_playlist(self, playlist_id: str) -> Playlist:
+        self._tick("get_playlist")
         with self._lock:
-            self._tick("get_playlist")
             pl = self._pl(playlist_id)
             liked = {v for v, _ in self.playlists.get("LM", {}).get("entries", [])}
             tracks = []
@@ -186,16 +188,16 @@ class FakeBackend:
             return Playlist(id=playlist_id, title=pl["title"], owned=pl["owned"], tracks=tracks)
 
     def create_playlist(self, title: str, description: str = "", privacy: str = "PRIVATE") -> str:
+        self._tick("create_playlist")
         with self._lock:
-            self._tick("create_playlist")
             pid = self._nid("PL")
             self.playlists[pid] = {"title": title, "owned": True, "entries": []}
             self.order.insert(1, pid)
             return pid
 
     def add(self, playlist_id: str, video_ids: list[str], allow_duplicates: bool = False) -> list[tuple[str, str]]:
+        self._tick("add")
         with self._lock:
-            self._tick("add")
             pl = self._owned(playlist_id)
             existing = {v for v, _ in pl["entries"]}
             if not allow_duplicates:
@@ -209,16 +211,16 @@ class FakeBackend:
             return added
 
     def remove(self, playlist_id: str, items: list[tuple[str, str]]) -> None:
+        self._tick("remove")
         with self._lock:
-            self._tick("remove")
             pl = self._owned(playlist_id)
             drop = {s for _, s in items}
             pl["entries"] = [e for e in pl["entries"] if e[1] not in drop]
 
     def move(self, playlist_id: str, moves: list[tuple[str, str | None]]) -> None:
         """Applies the moves in order as one request; an unknown id rejects the whole request."""
+        self._tick("move")
         with self._lock:
-            self._tick("move")
             pl = self._owned(playlist_id)
             ents = list(pl["entries"])
             for set_video_id, successor in moves:
@@ -236,8 +238,8 @@ class FakeBackend:
             pl["entries"] = ents
 
     def search(self, query: str, kind: str) -> list[dict[str, Any]]:
+        self._tick("search")
         with self._lock:
-            self._tick("search")
             q = query.lower().strip()
             if kind == "artists":
                 return [{"type": "artist", "browseId": cid, "name": name, "thumb": ""}
@@ -252,15 +254,15 @@ class FakeBackend:
             return [{"type": "track", **t.to_dict()} for t in hits[:40]]
 
     def get_album(self, browse_id: str) -> Album:
+        self._tick("get_album")
         with self._lock:
-            self._tick("get_album")
             if browse_id not in self.albums:
                 raise BackendError("404 album")
             return self.albums[browse_id]
 
     def get_artist(self, channel_id: str) -> Artist:
+        self._tick("get_artist")
         with self._lock:
-            self._tick("get_artist")
             if channel_id not in self.artists:
                 raise BackendError("404 artist")
             name = self.artists[channel_id]
@@ -270,8 +272,8 @@ class FakeBackend:
 
     def rate(self, video_id: str, rating: str) -> None:
         """Liking puts the video at the top of Liked Music, as YouTube Music does; any other rating takes it out."""
+        self._tick("rate")
         with self._lock:
-            self._tick("rate")
             if video_id not in self.catalog:
                 raise BackendError(f"400 unknown video {video_id}")
             if rating not in ("LIKE", "DISLIKE", "INDIFFERENT"):

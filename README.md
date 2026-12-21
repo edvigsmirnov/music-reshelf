@@ -13,9 +13,9 @@ Music ReShelf is a local web app for editing YouTube Music playlists in bulk. Fe
 - **Compare a playlist with a discography**: tracks in the panel show ✓ when that exact track is in the open playlist and "other version" when another recording of the song is. Each release shows how many of its songs the playlist has and adds the missing ones in one click; "Add all missing" fills in the whole shown discography, one version per song, preferring album versions over EP and single ones. Counts update after every add.
 - **Drag to reorder** within a playlist, or send the selection to the top or bottom.
 - **Like and unlike in bulk**: select tracks in any playlist, Liked Music included, and like or unlike them. Liked tracks show ♥; liked ones go to the top of Liked Music and unliked ones leave it.
-  Clicking a row's heart likes or unlikes that one track; a spinner shows on the heart and on Liked Music in the
-  sidebar until the change is read back.
-- **Sort and save the order**: by artist, album, title, duration or release year, reverse, or shuffle. Release-year order suits discography playlists: years oldest or newest first; within a year albums, then EPs, then singles; each album in its own track order. YouTube Music gives only the year, not the full date. Album years are looked up once and cached. The playlist's Year column fills in on its own: albums not looked up yet are read one at a time in the background, and the lookups pause while an edit runs. You can also click a column header to preview an order, then "Save this order to playlist".
+  Clicking a row's heart likes or unlikes that one track: the heart changes at once and stays faded, and Liked Music
+  in the sidebar shows a spinner, until the change is read back.
+- **Sort and save the order**: by artist, album, title, duration or release year, reverse, or shuffle. Release-year order suits discography playlists: years oldest or newest first; within a year albums, then EPs, then singles; each album in its own track order. YouTube Music gives only the year, not the full date. Album years are looked up once and cached. The playlist's Year column fills in on its own: albums not looked up yet are read in the background, several side by side on connections of their own, so searches and edits never wait for them. You can also click a column header to preview an order, then "Save this order to playlist".
 - **Find duplicates**: inside each playlist or across playlists. Catches exact duplicates (same video) and the same song in a different version: album track vs. music video, "- Remastered 2011", "(feat. …)", "[HD]". "(Live)", "(Acoustic)" and "(Remix)" count as different songs. A keeper is suggested for each group (available, album version, earliest).
 - **Find in library**: search box at the top; shows which playlists a song is in.
 - **History and undo**: every change saves a snapshot of the playlist first. Undo, on the result message or in *History*, puts back the tracks and their order, including removed ones; a like or unlike is undone by the opposite rating.
@@ -23,9 +23,9 @@ Music ReShelf is a local web app for editing YouTube Music playlists in bulk. Fe
 
 Screenshots from demo mode (`music-reshelf --demo`), which uses a made-up library:
 
-<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/playlist.png" alt="A playlist with four selected tracks and the selection bar: move, copy, top, bottom, like, unlike, remove">
+<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/playlist.png" alt="A playlist with four selected tracks and the selection bar: move, copy, top, bottom, like, unlike, remove; the artist name under the pointer shows as a link">
 
-<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/discography.png" alt="An artist's discography beside the open playlist: tracks marked as in the playlist or as another version, and Add all missing">
+<img src="https://raw.githubusercontent.com/edvigsmirnov/music-reshelf/main/docs/images/discography.png" alt="An artist's discography, opened from the artist's name, beside the open playlist: tracks marked as in the playlist or as another version, and Add all missing">
 
 Everything runs on your computer. The server only listens on 127.0.0.1, and your credentials are stored in `~/.music-reshelf/browser.json`.
 
@@ -145,7 +145,7 @@ Either way, the credentials stay valid until you sign out of that browser sessio
 
 YouTube Music has no official API for this. ytmusicapi uses the same internal endpoints as the web app, so Music ReShelf checks every write:
 
-1. **Fresh read**: the playlist is re-read from YouTube Music before each edit. The local cache is only used for browsing, so changes made elsewhere, such as on your phone, are kept. An opened playlist shows the cached copy first, then reloads from YouTube Music in the background; it also reloads when you switch back to the Music ReShelf tab.
+1. **Fresh read**: the playlist is re-read from YouTube Music before each edit. When the previous edit of the same playlist succeeded less than a second earlier, its verify read (step 4) serves instead, so each queued edit after the first needs one read instead of two. The local cache is only used for browsing, so changes made elsewhere, such as on your phone, are kept. An opened playlist shows the cached copy first, then reloads from YouTube Music in the background; it also reloads when you switch back to the Music ReShelf tab.
 2. **Snapshot**: the playlist is saved locally (last 40 per playlist) before anything changes.
 3. **Paced, small steps**: writes are spaced 0.35 s apart, adds and removes go in batches of 50, moves in batches of 25, and temporary failures are retried with backoff. Credential errors are never retried.
 4. **Verify**: the playlist is read back after the change. If the order drifted (for example, something was added from the phone mid-sort), it plans again and fixes it, up to 3 passes.
@@ -155,7 +155,8 @@ Other details:
 - **Duplicates are skipped by default.** YouTube Music rejects a whole batch if one song is already in the playlist, so Music ReShelf filters those out first and reports "N already there". Tick *allow duplicates* to override.
 - **Minimal reordering.** YouTube only supports "move track X before track Y" (or to the end), sent up to 25 per request. Music ReShelf keeps the longest run of tracks already in the right order and moves only the rest: moving one track to the bottom is one move; fully re-sorting 1,000 shuffled tracks takes about 940 moves in 38 requests. After each pass Music ReShelf reads the playlist back, waiting up to 8 s for YouTube to show the new order. Jobs show progress and an ETA, and can be cancelled between requests without losing tracks.
 - **Read-only playlists**: Liked Music and other people's playlists can be copied from but are never edited. Liked Music changes only through like and unlike.
-- **Edits run one at a time** on a single worker, so two operations can't interleave.
+- **Edits show at once and run one at a time.** A move, remove, add or like changes the table when you make it: removed rows leave at once, moved and added rows stay faded until YouTube Music confirms the change. You can go on editing: further edits wait in a queue and run in order on a single worker, so two operations can't interleave. If an edit fails, the table goes back to what YouTube Music has and the error shows.
+- **Edits don't block reading.** Edits use a YouTube connection of their own; searching, opening playlists, artists and albums use three others, and release-year lookups four more. A read that hangs for 10 s is tried again; an edit request that hangs stops its job, since YouTube Music may have applied it.
 
 ## Security
 

@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from .backend import AuthError, Backend, BackendError, Playlist, Track
+from .backend import AuthError, Backend, BackendError, BackendPool, Playlist, Track
 from .config import Config
 from .jobs import Job, JobManager
 from .planning import (apply_moves, insert_block, plan_moves, reconcile_target, release_year, song_key,
@@ -23,6 +25,7 @@ from .planning import (apply_moves, insert_block, plan_moves, reconcile_target, 
 from .store import Store
 
 Position = dict[str, Any]  # {"type": "end" | "top" | "before", "before": setVideoId}
+ALBUM_LOOKUP_BATCH = 16  # albums a sort job looks up per call of lookup_albums
 
 
 class OpError(Exception):
@@ -55,21 +58,41 @@ def _fmt_pos(pos: Position | None) -> str:
 
 
 class Library:
-    def __init__(self, backend: Backend, store: Store, jobs: JobManager, cfg: Config) -> None:
+    """`backend` is the edit connection: jobs run on it one at a time, so edits apply in order. `interactive`
+    serves the reads a user waits for and `background` the album lookups for release years, each on connections
+    of their own; a pool left out shares `backend`."""
+
+    # A job starts from the read that verified the previous job's edit of the same playlist, instead of reading it
+    # again, when that job ended done and the read is less than this many seconds old; 0 turns the reuse off.
+    verified_read_reuse_seconds = 1.0
+
+    def __init__(self, backend: Backend, store: Store, jobs: JobManager, cfg: Config,
+                 interactive: BackendPool | None = None, background: BackendPool | None = None) -> None:
         self.backend = backend
+        self.interactive = interactive or BackendPool([backend])
+        self.background = background or BackendPool([backend])
         self.store = store
         self.jobs = jobs
         self.cfg = cfg
+        # Start time of the read each cached playlist came from: a read that started earlier, and finished
+        # after it on another connection, is older and must not replace it.
+        self._cached_read_started: dict[str, float] = {}
+        self._cache_lock = threading.Lock()
+        # The last read on the edit connection that showed a job's edit, with that job and the `time.monotonic()`
+        # it was kept at; worker thread only.
+        self._verified: tuple[Job, Playlist, float] | None = None
 
     def playlists(self, refresh: bool = False) -> list[dict[str, Any]]:
         if refresh or self.store.playlists_fetched_at() is None:
-            self.store.save_playlist_list(self.backend.list_playlists())
+            with self.interactive.borrow() as connection:
+                self.store.save_playlist_list(connection.list_playlists())
         return self.store.playlist_list()
 
     def playlist(self, pid: str, refresh: bool = False) -> dict[str, Any]:
         pl = None if refresh else self.store.cached_playlist(pid)
         if pl is None:
-            pl = self._fresh(pid)
+            with self.interactive.borrow() as connection:
+                pl = self._fresh(pid, connection)
         album_ids = list(dict.fromkeys(t.albumId for t in pl.tracks if t.albumId))
         albums = self.store.cached_albums(album_ids)
         plain = [t.to_dict() for t in pl.tracks]
@@ -84,13 +107,41 @@ class Library:
                 "fetched_at": self.store.fetched_at(pid), "tracks": tracks,
                 "uncachedAlbums": [a for a in album_ids if a not in albums]}
 
-    def _fresh(self, pid: str) -> Playlist:
-        pl = self.backend.get_playlist(pid)
-        self.store.save_playlist(pl)
+    def _fresh(self, pid: str, connection: Backend | None = None) -> Playlist:
+        """Reads `pid` on `connection` (default: the edit connection) and caches it. When a read that started
+        later is cached already, this read is older: the cached copy stays and is returned instead."""
+        if connection is None:
+            # Every write is followed by a read here or fails its job, so only a failed job can leave a kept read
+            # that predates one of its writes, and `_start_read` takes reads of done jobs only.
+            self._verified = None
+        started = time.monotonic()
+        pl = (connection or self.backend).get_playlist(pid)
+        with self._cache_lock:
+            if started < self._cached_read_started.get(pid, 0.0):
+                return self.store.cached_playlist(pid) or pl
+            self._cached_read_started[pid] = started
+            self.store.save_playlist(pl)
         return pl
 
+    def _start_read(self, pid: str) -> Playlist:
+        """A job's read of `pid` before its edit, on the edit connection: the read that verified the previous
+        job's edit of `pid` when that job ended done and the read is less than `verified_read_reuse_seconds` old,
+        else a fresh read. The age comes from the monotonic clock, so a change of the system time cannot make an
+        old read count as recent."""
+        kept, self._verified = self._verified, None
+        if kept:
+            job, pl, kept_at = kept
+            if (pl.id == pid and job.status == "done"
+                    and time.monotonic() - kept_at < self.verified_read_reuse_seconds):
+                return pl
+        return self._fresh(pid)
+
+    def _keep_verified(self, job: Job, pl: Playlist) -> None:
+        """Keeps `pl`, a read on the edit connection that shows the edit of `job`, for the next job."""
+        self._verified = (job, pl, time.monotonic())
+
     def _fresh_owned(self, pid: str) -> Playlist:
-        pl = self._fresh(pid)
+        pl = self._start_read(pid)
         if not pl.owned:
             raise OpError(f"“{pl.title}” is not editable (not your playlist, or Liked Music).")
         return pl
@@ -107,7 +158,8 @@ class Library:
         job.op_id = self.store.log(kind, summary, "done", detail)
 
     def search(self, query: str, kind: str) -> list[dict[str, Any]]:
-        results = self.backend.search(query, kind)
+        with self.interactive.borrow() as connection:
+            results = connection.search(query, kind)
         return [{**r, "songKey": song_key(r["title"], r["artists"])} if r["type"] == "track" else r
                 for r in results]
 
@@ -115,7 +167,8 @@ class Library:
         """Album with its tracks; served from the cache once looked up, since releases rarely change."""
         a = None if refresh else self.store.cached_album(browse_id)
         if a is None:
-            a = self.backend.get_album(browse_id)
+            with self.interactive.borrow() as connection:
+                a = connection.get_album(browse_id)
             self.store.save_album(a)
         return {"browseId": a.browseId, "title": a.title, "artists": a.artists, "artistNames": a.artistNames,
                 "artistIds": a.artistIds, "year": a.year,
@@ -126,7 +179,8 @@ class Library:
         caller decide when the cached discography is too old."""
         cached = None if refresh else self.store.cached_artist(channel_id)
         if cached is None:
-            fresh = self.backend.get_artist(channel_id)
+            with self.interactive.borrow() as connection:
+                fresh = connection.get_artist(channel_id)
             cached = (fresh, self.store.save_artist(fresh))
         artist, fetched_at = cached
         return {**artist.to_dict(), "fetched_at": fetched_at}
@@ -194,21 +248,24 @@ class Library:
                 chunk = moves[start:start + batch]
                 self.backend.move(pid, chunk)
                 job.progress(done=job.done + len(chunk))
-            pl = self._read_back(pid, lambda p: _ids(p) == want)
+            pl = self._read_back(job, pid, lambda p: _ids(p) == want)
         pl = self._fresh(pid)
         if _ids(pl) != reconcile_target(_ids(pl), desired(pl)):
             raise OpError("Order could not be verified after several passes - check the playlist; "
                           "a snapshot from before the change is available.")
         return pl
 
-    def _read_back(self, pid: str, shows_edit: Callable[[Playlist], bool]) -> Playlist:
-        """Fresh read of `pid` after an edit. Reads can show the playlist from before the edit for a few seconds,
-        so it reads again until `shows_edit(playlist)` holds or the backend's read lag has passed; then it returns
-        the last read."""
+    def _read_back(self, job: Job, pid: str, shows_edit: Callable[[Playlist], bool]) -> Playlist:
+        """Fresh read of `pid` after an edit of `job`. Reads can show the playlist from before the edit for a few
+        seconds, so it reads again until `shows_edit(playlist)` holds or the backend's read lag has passed; then
+        it returns the last read. A read that shows the edit is kept for the next job (`_start_read`)."""
         deadline = time.monotonic() + self.backend.read_lag_seconds
         while True:
             pl = self._fresh(pid)
-            if shows_edit(pl) or time.monotonic() >= deadline:
+            if shows_edit(pl):
+                self._keep_verified(job, pl)
+                return pl
+            if time.monotonic() >= deadline:
                 return pl
             time.sleep(1.0)
 
@@ -244,7 +301,7 @@ class Library:
             new_entries = set(_ids(p)) - before_ids
             return len(new_entries) >= len(to_add) and set(added) <= new_entries
 
-        after = self._read_back(pid, shows_added)
+        after = self._read_back(job, pid, shows_added)
         if len(added) != len(to_add) or not set(added) <= set(_ids(after)):
             # response didn't map every id - derive the new entries from the diff instead
             added = [s for s in _ids(after) if s not in before_ids]
@@ -283,7 +340,7 @@ class Library:
                      allow_dupes: bool = False) -> Job:
         """Copy entries of `source`, identified as `_resolve_video_ids` reads its refs."""
         def run(job: Job) -> dict[str, Any]:
-            src = self._fresh(source)
+            src = self._start_read(source)
             vids = self._resolve_video_ids(src, set_ids)
             added, skipped, pl = self._add_at(job, target, vids, pos, allow_dupes, f"before copy from “{src.title}”")
             job.touched.add(target)
@@ -322,7 +379,7 @@ class Library:
                 self.backend.remove(source, to_remove)
                 job.step()
                 removed_ids = {s for _, s in to_remove}
-                after = self._read_back(source, lambda p: not removed_ids & set(_ids(p)))
+                after = self._read_back(job, source, lambda p: not removed_ids & set(_ids(p)))
                 left = removed_ids & set(_ids(after))
                 if left:
                     raise OpError(f"{len(left)} track(s) were copied but could not be removed from the source")
@@ -365,7 +422,7 @@ class Library:
                 if pairs:
                     self._snapshot(job, pl, f"before removing {len(pairs)}")
                     self.backend.remove(pid, pairs)
-                    after = self._read_back(pid, lambda p: not want & set(_ids(p)))
+                    after = self._read_back(job, pid, lambda p: not want & set(_ids(p)))
                     left = want & set(_ids(after))
                     if left:
                         raise OpError(f"{len(left)} track(s) still in “{pl.title}” after removal")
@@ -410,7 +467,7 @@ class Library:
         and checks Liked Music afterwards. Returns how many were skipped."""
         want_liked = rating == "LIKE"
         doing = "Liking" if want_liked else "Unliking"
-        liked = {t.videoId for t in self._fresh("LM").tracks}
+        liked = {t.videoId for t in self._start_read("LM").tracks}
         todo = [v for v in ids if (v in liked) != want_liked]
         skipped = len(ids) - len(todo)
         if skipped:
@@ -426,11 +483,14 @@ class Library:
         finally:
             self.store.set_like_status(rated[first:], rating)
             job.touched.add("LM")
-        liked_after = {t.videoId for t in self._fresh("LM").tracks}
+        liked_music = self._fresh("LM")
+        liked_after = {t.videoId for t in liked_music.tracks}
         off = [v for v in rated[first:] if (v in liked_after) != want_liked]
         if off:
             job.note(f"WARNING: {len(off)} track(s) do not show {'in' if want_liked else 'gone from'} "
                      "Liked Music yet (it lists only music, and can lag a little)")
+        else:
+            self._keep_verified(job, liked_music)
         return skipped
 
     def sort_playlist(self, pid: str, key: str, descending: bool = False) -> Job:
@@ -462,25 +522,46 @@ class Library:
         ids = list(dict.fromkeys(t.albumId for t in pl.tracks if t.albumId))
         albums = self.store.cached_albums(ids)
         missing = [a for a in ids if a not in albums]
-        if missing:
-            job.progress(total=job.total + len(missing),
-                         message=f"Looking up release years of {len(missing)} album(s)")
+        if not missing:
+            return albums
+        job.progress(total=job.total + len(missing), message=f"Looking up release years of {len(missing)} album(s)")
         failed = 0
-        for aid in missing:
-            try:
-                album = self.backend.get_album(aid)
-            except AuthError:
-                raise
-            except BackendError:
-                failed += 1
-            else:
-                self.store.save_album(album)
-                albums[aid] = {"year": album.year, "releaseType": album.releaseType,
-                               "videoIds": [t.videoId for t in album.tracks]}
-            job.step()
+        for start in range(0, len(missing), ALBUM_LOOKUP_BATCH):  # a cancel takes effect between batches
+            batch = missing[start:start + ALBUM_LOOKUP_BATCH]
+            failed += len(self.lookup_albums(batch)["failed"])
+            for _ in batch:
+                job.step()
         if failed:
             job.note(f"{failed} album(s) could not be looked up - their tracks go last")
-        return albums
+        return self.store.cached_albums(ids)
+
+    def lookup_albums(self, album_ids: list[str]) -> dict[str, Any]:
+        """Looks up and caches the albums of `album_ids` not cached yet, side by side on the background
+        connections, so edits and the reads a user waits for never queue behind them.
+
+        Returns {"years": {albumId: year as YouTube Music gives it}, "failed": {albumId: error message}}, one entry
+        per id. An AuthError is raised once every lookup has ended."""
+        ids = list(dict.fromkeys(album_ids))
+        cached = self.store.cached_albums(ids)
+        years = {aid: cached[aid]["year"] for aid in ids if aid in cached}
+
+        def look_up(album_id: str) -> str:
+            with self.background.borrow() as connection:
+                album = connection.get_album(album_id)
+            self.store.save_album(album)
+            return album.year
+
+        with ThreadPoolExecutor(self.background.size) as pool:
+            lookups = {aid: pool.submit(look_up, aid) for aid in ids if aid not in cached}
+        failed: dict[str, str] = {}
+        for aid, lookup in lookups.items():
+            try:
+                years[aid] = lookup.result()
+            except AuthError:
+                raise
+            except BackendError as e:
+                failed[aid] = str(e)
+        return {"years": years, "failed": failed}
 
     def restore_snapshot(self, snap_id: int) -> Job:
         self.store.get_snapshot(snap_id)  # KeyError before a job starts when it is not kept
@@ -575,7 +656,7 @@ class Library:
         job.step()
         # 4. restore order
         order = [m for m in mapping if m]
-        restored = self._read_back(pid, lambda p: set(_ids(p)) == set(order))
+        restored = self._read_back(job, pid, lambda p: set(_ids(p)) == set(order))
         self._reorder(job, pid, lambda p: order, pl=restored)
         job.touched.add(pid)
         return pl.title, {"removed": len(extras), "readded": len(readd), "lost": len(lost)}

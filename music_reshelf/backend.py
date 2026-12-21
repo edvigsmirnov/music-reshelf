@@ -13,11 +13,15 @@ for demo mode and tests is a drop-in replacement.
 from __future__ import annotations
 
 import logging
+import queue
 import re
 import random
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Protocol, TypeVar
 
@@ -199,6 +203,28 @@ def _parse_duration(s: str) -> int:
     return total
 
 
+class BackendPool:
+    """Connections for one kind of work. Each caller borrows a free connection for its call, so up to as many
+    calls as connections run side by side, and a slow call holds up only its own connection."""
+
+    def __init__(self, connections: list[Any]) -> None:
+        if not connections:
+            raise ValueError("a pool needs at least one connection")
+        self.size = len(connections)
+        self._free: queue.Queue[Any] = queue.Queue()
+        for connection in connections:
+            self._free.put(connection)
+
+    @contextmanager
+    def borrow(self) -> Iterator[Any]:
+        """A free connection for the `with` block; waits while all of them are in use."""
+        connection = self._free.get()
+        try:
+            yield connection
+        finally:
+            self._free.put(connection)
+
+
 class _Pacer:
     def __init__(self) -> None:
         self._last = 0.0
@@ -225,15 +251,19 @@ def _request_was_sent(error: Exception) -> bool:
 class YTMBackend:
     def __init__(self, auth_file: Path, *, write_interval: float = 0.35, read_interval: float = 0.05,
                  retries: int = 4, add_batch: int = 50, remove_batch: int = 50, move_batch: int = 25,
-                 read_lag_seconds: float = 8.0) -> None:
+                 read_lag_seconds: float = 8.0, timeout_seconds: float = 10.0) -> None:
         from ytmusicapi import YTMusic  # imported lazily so demo mode works without auth
 
         if not auth_file.exists():
             raise AuthError("Not signed in yet")
         import requests
 
+        # A request that hangs fails after the timeout and frees this connection; _call retries it unless it was a
+        # write that was sent.
+        session = requests.Session()
+        session.request = partial(session.request, timeout=timeout_seconds)  # type: ignore[method-assign]
         try:
-            self.yt = YTMusic(str(auth_file))
+            self.yt = YTMusic(str(auth_file), requests_session=session)
         except requests.exceptions.RequestException as e:  # offline / proxy / DNS: not a credentials problem
             raise BackendError(
                 f"Can't reach YouTube Music ({type(e).__name__}). Check your connection and reload.") from e

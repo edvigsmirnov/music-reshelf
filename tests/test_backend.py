@@ -3,13 +3,15 @@ shaped like the ones ytmusicapi 1.12 returns."""
 
 import json
 import sys
+import threading
 
 import pytest
 import requests
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 from ytmusicapi.exceptions import YTMusicServerError
 
-from music_reshelf.backend import AuthError, BackendError, YTMBackend, setup_browser_auth, track_from_ytm
+from music_reshelf.backend import (AuthError, BackendError, BackendPool, YTMBackend, setup_browser_auth,
+                                   track_from_ytm)
 
 HEADERS = """accept: */*
 accept-language: en-US,en;q=0.9
@@ -389,3 +391,42 @@ def test_copy_all_as_curl_picks_authorized_command():
     from music_reshelf.backend import headers_from_curl
     many = "curl 'https://music.youtube.com/sw.js' -H 'accept: */*' ;\n" + CURL_BASH
     assert "SAPISIDHASH" in headers_from_curl(many)
+
+
+def test_every_request_carries_the_connection_timeout(tmp_path, monkeypatch):
+    sent_timeouts = []
+
+    def refuse(session, method, url, **kwargs):
+        sent_timeouts.append(kwargs.get("timeout"))
+        raise requests.exceptions.ConnectionError("offline in tests")
+
+    monkeypatch.setattr(requests.Session, "request", refuse)
+    auth = tmp_path / "browser.json"
+    setup_browser_auth(auth, HEADERS)
+    backend = YTMBackend(auth, read_interval=0, retries=1, timeout_seconds=7.5)
+
+    with pytest.raises(BackendError):
+        backend.get_album("MPREb_x")
+
+    assert sent_timeouts == [7.5]
+
+
+def test_pool_lends_each_connection_to_one_caller_at_a_time():
+    pool = BackendPool(["first", "second"])
+    third_borrowed = threading.Event()
+    lent = []
+
+    def borrow_third():
+        with pool.borrow() as connection:
+            lent.append(connection)
+            third_borrowed.set()
+
+    with pool.borrow() as a, pool.borrow() as b:
+        # A daemon thread, so a pool that never gives the connection back fails this test instead of hanging pytest.
+        waiter = threading.Thread(target=borrow_third, daemon=True)
+        waiter.start()
+        assert {a, b} == {"first", "second"}
+        assert not third_borrowed.wait(0.2), "a third caller got a connection while both were lent"
+    assert third_borrowed.wait(5)
+    waiter.join(5)
+    assert lent[0] in {"first", "second"}

@@ -39,6 +39,14 @@ def test_token_and_host_guards(client):
     assert api(client, "GET", "/api/status").json()["authed"] is True
 
 
+def test_album_lookup_gives_years_of_found_albums_and_errors_of_the_rest(client):
+    r = api(client, "POST", "/api/albums/lookup", json={"ids": ["MPREb_ep00", "MPREb_missing"]})
+    ep = api(client, "GET", "/api/albums/MPREb_ep00").json()
+
+    assert r.status_code == 200
+    assert r.json() == {"years": {"MPREb_ep00": ep["year"]}, "failed": {"MPREb_missing": "404 album"}}
+
+
 def test_browse_and_edit_flow(client):
     pls = api(client, "GET", "/api/playlists").json()
     owned = [p for p in pls if p["id"] != "LM" and "Someone" not in p["title"]]

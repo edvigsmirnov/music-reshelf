@@ -90,9 +90,12 @@ async function click(selector, text = "", modifier = "none") {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-// Saves the page as <name>.png; `clip` ({x, y, width, height} in CSS px) limits it to that area.
-async function shoot(name, clip) {
-  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 150, y: 900 });   // empty sidebar space
+const EMPTY_SIDEBAR_SPOT = { x: 150, y: 900 };
+
+// Saves the page as <name>.png; `clip` ({x, y, width, height} in CSS px) limits it to that area. The pointer rests
+// on `pointer` ({x, y} in CSS px), so an element there shows its hover look.
+async function shoot(name, clip, pointer = EMPTY_SIDEBAR_SPOT) {
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pointer });
   await new Promise((r) => setTimeout(r, 400));
   const { data } = await send("Page.captureScreenshot", { format: "png", ...(clip && { clip: { ...clip, scale: 1 } }) });
   writeFileSync(`${outDir}/${name}.png`, Buffer.from(data, "base64"));
@@ -109,29 +112,33 @@ if (demoUrl) {
 
   // Shot 1: a playlist with a selection, panel closed.
   if (await evaluate(panelShown)) await click("#btn-panel");
+  // the playlist list does not say who owns a playlist, so the sidebar's RO mark shows only once it has been read
+  await click(".pl-item", "Someone else's mix");
+  await waitFor(`[...document.querySelectorAll(".pl-item")].some((e) => e.textContent.includes("Someone else's mix") && e.querySelector(".ro"))`,
+    "read-only mark");
   await click(".pl-item", "Electronic gems");
   await waitFor(`document.querySelectorAll("#tbody tr.row").length > 20`, "track rows");
   await new Promise((r) => setTimeout(r, 4000));   // background year lookups fill the Year column
-  await click("#tbody tr.row[data-i='3'] td.c-artist");
-  await click("#tbody tr.row[data-i='5'] td.c-artist", "", "shift");
-  await click("#tbody tr.row[data-i='1'] td.c-artist", "", "ctrl");
+  // on the title, since a click on an artist or album name opens it instead of selecting the row
+  await click("#tbody tr.row[data-i='3'] .t-title");
+  await click("#tbody tr.row[data-i='5'] .t-title", "", "shift");
+  await click("#tbody tr.row[data-i='1'] .t-title", "", "ctrl");
   await waitFor(`document.querySelectorAll("#tbody tr.row.sel").length === 4`, "four selected rows");
   await waitFor(`!document.querySelector("#selbar").hidden`, "selection bar");
-  await shoot("playlist");
+  // the hovered artist name shows that names are links
+  await shoot("playlist", undefined, await centerOf("#tbody tr.row[data-i='8'] td.c-artist .ref"));
 
-  // Shot 2: an artist discography next to the playlist it is compared with.
-  if (!(await evaluate(panelShown))) await click("#btn-panel");
+  // Shot 2: an artist discography, opened from an artist name in the playlist it is compared with.
   await click(".pl-item", "Best of 90s");
   await waitFor(`document.querySelector("#pl-title").textContent.includes("Best of 90s")`, "Best of 90s");
-  await click("#panel button", "Artists");
-  await evaluate(`(() => { const q = document.querySelector("#search-q"); q.value = "Massive Attack";
-    document.querySelector("#search-form").requestSubmit(); })()`);
-  await waitFor(`[...document.querySelectorAll("#results *")].some((e) => e.textContent.trim() === "Massive Attack")`, "artist result");
-  await click("#results [class]", "Massive Attack");
+  const artistLink = `#tbody tr.row td.c-artist .ref`;
+  await click(artistLink, "Massive Attack");
+  await waitFor(panelShown, "panel");
   await waitFor(`document.querySelector("#results").textContent.includes("Add all missing")`, "discography");
   await click("#results button", "Unfolded");
   await waitFor(`document.querySelector("#results").textContent.includes("other version")`, "unfolded tracks");
-  await shoot("discography");
+  // the playlist's artist column is under the panel, so the hovered name is one of the panel's own links
+  await shoot("discography", undefined, await centerOf("#results .r-sub .ref", "Massive Attack"));
 }
 
 // Shot 3: the sign-in card as a new user sees it, down to the "Other ways to sign in" line.

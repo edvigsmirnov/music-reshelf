@@ -1,3 +1,4 @@
+import threading
 import time
 from collections import Counter
 from dataclasses import replace
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_reshelf import service
-from music_reshelf.backend import BackendError, Playlist, Track
+from music_reshelf.backend import AuthError, BackendError, BackendPool, Playlist, Track
 from music_reshelf.config import Config
 from music_reshelf.fake import FakeBackend
 from music_reshelf.jobs import JobManager
@@ -352,6 +353,182 @@ def test_move_removes_from_source_when_first_target_read_is_stale(env, monkeypat
     assert set(sets(fake, src)) & set(picks) == set()
 
 
+def freeze_service_clock(monkeypatch):
+    """Stops the monotonic clock the service reads; returns a function that moves it on by the seconds given.
+    Only for tests whose backend has no read lag, since `_read_back` waits for the clock to pass its deadline."""
+    now = [time.monotonic()]
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep, time=time.time))
+
+    def advance(seconds):
+        now[0] += seconds
+    return advance
+
+
+def test_reposition_right_after_one_of_the_same_playlist_starts_from_its_verify_read(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+    advance(0.5)
+    fake.calls.clear()
+
+    run(lib, lib.reposition(pid, [s[1]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 1  # only the read back after the move
+    assert sets(fake, pid) == s[2:] + [s[0], s[1]]
+
+
+@pytest.mark.parametrize("second_index, seconds_after", [(1, 0.5), (0, 1.5)],
+                         ids=["another playlist", "1.5 s later"])
+def test_reposition_reads_again_after_an_edit_of_another_playlist_or_one_ended_over_1_s_before(
+        env, monkeypatch, second_index, seconds_after):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid, second = owned_ids(fake)[0], owned_ids(fake)[second_index]
+    run(lib, lib.reposition(pid, [sets(fake, pid)[0]], {"type": "end"}))
+    advance(seconds_after)
+    s = sets(fake, second)
+    fake.calls.clear()
+
+    run(lib, lib.reposition(second, [s[0]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 2
+    assert sets(fake, second) == s[1:] + s[:1]
+
+
+def test_reposition_reads_again_after_an_add_that_failed_in_its_moves(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    present = set(vids(fake, pid))
+    new = [v for v in fake.catalog if v not in present][:1]
+    move = fake.move
+
+    def move_then_fail(playlist_id, moves):
+        move(playlist_id, moves)
+        raise BackendError("connection reset")
+
+    monkeypatch.setattr(fake, "move", move_then_fail)
+    failed = lib.jobs.wait(lib.add_tracks(pid, new, {"type": "top"}).id, timeout=30)
+    assert (failed.status, failed.error) == ("failed", "connection reset")
+    monkeypatch.setattr(fake, "move", move)
+    s = sets(fake, pid)
+    assert vids(fake, pid)[0] == new[0], "the failed move did not reach the playlist"
+    advance(0.5)
+    fake.calls.clear()
+
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 2
+    assert sets(fake, pid) == s[1:] + s[:1]
+
+
+def test_reposition_reads_again_after_an_add_that_ended_without_its_tracks_showing(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    present = set(vids(fake, pid))
+    new = [v for v in fake.catalog if v not in present][:1]
+    add = fake.add
+    monkeypatch.setattr(fake, "add", lambda playlist_id, video_ids, allow_duplicates=False: [])
+    first = run(lib, lib.add_tracks(pid, new, None))
+    assert any(line.startswith("WARNING: 1 item(s) did not appear") for line in first.log), first.log
+    monkeypatch.setattr(fake, "add", add)
+    advance(0.5)
+    fake.calls.clear()
+
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 2
+    assert sets(fake, pid) == s[1:] + s[:1]
+
+
+def test_reposition_reads_again_after_an_add_whose_moves_never_showed_in_its_read_backs(env, monkeypatch):
+    lib, fake = env
+    lib.verified_read_reuse_seconds = 3600.0  # this test is about which read is kept, not about its age
+    pid = owned_ids(fake)[0]
+    present = set(vids(fake, pid))
+    new = [v for v in fake.catalog if v not in present][:1]
+    stale = {"reads_left": 0, "playlist": None}
+    move, get_playlist = fake.move, fake.get_playlist
+
+    def move_then_serve_three_old_reads(playlist_id, moves):
+        if stale["playlist"] is None:
+            stale["playlist"], stale["reads_left"] = get_playlist(playlist_id), 3
+        move(playlist_id, moves)
+
+    def get_playlist_old_first(playlist_id):
+        if playlist_id == pid and stale["reads_left"]:
+            stale["reads_left"] -= 1
+            return stale["playlist"]
+        return get_playlist(playlist_id)
+
+    monkeypatch.setattr(fake, "move", move_then_serve_three_old_reads)
+    monkeypatch.setattr(fake, "get_playlist", get_playlist_old_first)
+    run(lib, lib.add_tracks(pid, new, {"type": "top"}))
+    assert stale["reads_left"] == 0, "the add did not read the playlist three times after its first move"
+    s = sets(fake, pid)
+    assert vids(fake, pid)[0] == new[0]
+    fake.calls.clear()
+
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 2
+    assert sets(fake, pid) == s[1:] + s[:1]
+
+
+def test_like_reads_liked_music_again_after_a_like_it_did_not_list(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    _, unliked = _split_by_liked(fake, pid)
+    rate = fake.rate
+    monkeypatch.setattr(fake, "rate", lambda video_id, rating: None)  # accepted, but Liked Music does not list it
+    run(lib, lib.rate_tracks(unliked[:1], "LIKE"))
+    monkeypatch.setattr(fake, "rate", rate)
+    advance(0.5)
+    fake.calls.clear()
+
+    run(lib, lib.rate_tracks(unliked[1:2], "LIKE"))
+
+    assert fake.calls.count("get_playlist") == 2
+    assert _liked(fake)[0] == unliked[1]
+
+
+def test_page_read_between_two_edits_leaves_the_verify_read_to_the_second(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    s = sets(fake, pid)
+    run(lib, lib.reposition(pid, [s[0]], {"type": "end"}))
+    lib.playlist(pid, refresh=True)
+    advance(0.5)
+    fake.calls.clear()
+
+    run(lib, lib.reposition(pid, [s[1]], {"type": "end"}))
+
+    assert fake.calls.count("get_playlist") == 1
+    assert sets(fake, pid) == s[2:] + [s[0], s[1]]
+
+
+def test_like_right_after_a_like_starts_from_its_liked_music_read(env, monkeypatch):
+    lib, fake = env
+    advance = freeze_service_clock(monkeypatch)
+    pid = owned_ids(fake)[0]
+    _, unliked = _split_by_liked(fake, pid)
+    run(lib, lib.rate_tracks(unliked[:1], "LIKE"))
+    advance(0.5)
+    fake.calls.clear()
+
+    second = run(lib, lib.rate_tracks(unliked[1:2], "LIKE"))
+
+    assert second.result == {"rated": 1, "skipped": 0}
+    assert fake.calls.count("get_playlist") == 1  # only the Liked Music read after the like
+    assert _liked(fake)[:2] == [unliked[1], unliked[0]]
+
+
 def test_cancel_mid_job_leaves_consistent_playlist(env):
     lib, fake = env
     pid = owned_ids(fake)[5]
@@ -442,6 +619,26 @@ def test_sort_by_year_looks_albums_up_once(env):
     run(lib, lib.sort_playlist(pid, "year"))
     assert fake.calls.count("get_album") == 0
     assert "move" not in fake.calls
+
+
+def test_sort_by_year_notes_the_albums_that_failed_in_every_lookup_batch(env, monkeypatch):
+    lib, fake = env
+    pid = owned_ids(fake)[5]
+    failing = _album_ids(fake, pid)[:2]
+    assert len(failing) == 2, "fixture needs a playlist with two albums"
+    look_up = fake.get_album
+
+    def get_album(browse_id):
+        if browse_id in failing:
+            raise BackendError("404 album")
+        return look_up(browse_id)
+
+    monkeypatch.setattr(fake, "get_album", get_album)
+    monkeypatch.setattr(service, "ALBUM_LOOKUP_BATCH", 1)
+
+    job = run(lib, lib.sort_playlist(pid, "year"))
+
+    assert "2 album(s) could not be looked up - their tracks go last" in job.log
 
 
 def _album_ids(fake, pid):
@@ -653,6 +850,125 @@ def test_playlist_track_ids_open_their_artist_and_album(env):
 
     assert [lib.artist(i)["name"] for i in track["artistIds"]] == track["artistNames"] == [track["artists"]]
     assert lib.album(track["albumId"])["title"] == track["album"]
+
+
+@pytest.fixture()
+def two_connections(tmp_path):
+    """A Library whose edits go to `edits` and whose reads the user waits for go to `reads`: two fakes."""
+    cfg = Config(home=tmp_path, demo=True)
+    cfg.ensure()
+    edits, reads = FakeBackend(seed=3), FakeBackend(seed=3)
+    lib = Library(edits, Store(cfg.db_file), JobManager(), cfg, interactive=BackendPool([reads]))
+    return lib, edits, reads
+
+
+def test_reads_the_user_waits_for_use_the_interactive_connections(two_connections):
+    lib, edits, reads = two_connections
+    pid = owned_ids(reads)[0]
+
+    lib.playlists(refresh=True)
+    lib.playlist(pid, refresh=True)
+    lib.search("radiohead", "songs")
+    lib.album("MPREb_ep00")
+    lib.artist("UCfake00")
+
+    assert Counter(reads.calls) == Counter(["list_playlists", "get_playlist", "search", "get_album", "get_artist"])
+    assert edits.calls == []
+
+
+def test_edit_job_reads_and_writes_on_the_edit_connection(two_connections):
+    lib, edits, reads = two_connections
+    pid = owned_ids(edits)[0]
+
+    job = lib.jobs.wait(lib.remove_entries({pid: sets(edits, pid)[:1]}).id, timeout=30)
+
+    assert job.status == "done"
+    assert {"get_playlist", "remove"} <= set(edits.calls)
+    assert reads.calls == []
+
+
+def test_lookup_albums_gives_each_year_and_caches_the_albums(env):
+    lib, fake = env
+    ids = ["MPREb_ep00", "MPREb_sg01", "MPREb_ep02"]
+
+    first = lib.lookup_albums(ids)
+    fake.calls.clear()
+    second = lib.lookup_albums(ids)
+
+    assert first == {"years": {i: fake.albums[i].year for i in ids}, "failed": {}}
+    assert second == first
+    assert fake.calls == []
+
+
+def test_lookup_albums_reports_an_album_that_fails_and_still_gives_the_others(env):
+    lib, fake = env
+
+    result = lib.lookup_albums(["MPREb_ep00", "MPREb_missing"])
+
+    assert result == {"years": {"MPREb_ep00": fake.albums["MPREb_ep00"].year},
+                      "failed": {"MPREb_missing": "404 album"}}
+
+
+def test_lookup_albums_raises_when_the_credentials_fail(env, monkeypatch):
+    lib, fake = env
+
+    def signed_out(browse_id):
+        raise AuthError("signed out")
+
+    monkeypatch.setattr(fake, "get_album", signed_out)
+
+    with pytest.raises(AuthError, match="signed out"):
+        lib.lookup_albums(["MPREb_ep00"])
+
+
+def test_lookup_albums_runs_on_the_background_connections(tmp_path):
+    cfg = Config(home=tmp_path, demo=True)
+    cfg.ensure()
+    edits, lookups = FakeBackend(seed=3), FakeBackend(seed=3)
+    lib = Library(edits, Store(cfg.db_file), JobManager(), cfg, background=BackendPool([lookups, lookups]))
+
+    lib.lookup_albums(["MPREb_ep00", "MPREb_ep01", "MPREb_ep02"])
+
+    assert lookups.calls == ["get_album"] * 3
+    assert edits.calls == []
+
+
+class HeldRead:
+    """A connection whose playlist read takes its result, then waits for `release` before returning it."""
+
+    def __init__(self, fake):
+        self.fake = fake
+        self.read_taken = threading.Event()
+        self.release = threading.Event()
+
+    def get_playlist(self, pid):
+        pl = self.fake.get_playlist(pid)
+        self.read_taken.set()
+        assert self.release.wait(10), "the test never released the read"
+        return pl
+
+
+def test_older_playlist_read_finishing_after_an_edit_keeps_the_edited_copy(tmp_path):
+    cfg = Config(home=tmp_path, demo=True)
+    cfg.ensure()
+    fake = FakeBackend(seed=3)
+    held = HeldRead(fake)
+    lib = Library(fake, Store(cfg.db_file), JobManager(), cfg, interactive=BackendPool([held]))
+    pid = owned_ids(fake)[0]
+    before = sets(fake, pid)
+    replies = []
+    reader = threading.Thread(target=lambda: replies.append(lib.playlist(pid, refresh=True)))
+    reader.start()
+    try:
+        assert held.read_taken.wait(10), "the read never started"
+        job = lib.jobs.wait(lib.remove_entries({pid: before[:1]}).id, timeout=30)
+    finally:
+        held.release.set()
+        reader.join(10)
+
+    assert job.status == "done"
+    assert [t["setVideoId"] for t in replies[0]["tracks"]] == before[1:]
+    assert [t["setVideoId"] for t in lib.playlist(pid)["tracks"]] == before[1:]
 
 
 def test_playlist_and_search_tracks_carry_song_key(env):

@@ -54,6 +54,13 @@ class Config:
     move_batch: int = 25             # moves per reorder request
     read_lag_s: float = 8.0          # how long reads may still show the order from before an edit
     retries: int = 4                 # attempts for transient failures
+    request_timeout_s: float = 10.0  # a request that hangs longer fails; a read is retried, a sent write is not
+    # Edits use one connection of their own, so they apply in order. Reads the user waits for (search, artist,
+    # album, opening a playlist) share this many more, so a long playlist read never holds up a search or an edit.
+    interactive_connections: int = 3
+    # Album lookups for release years run on this many connections of their own, side by side. Measured: 4 read
+    # about 5 times as many albums per second as 1; 8 added little more.
+    background_connections: int = 4
     snapshots_per_playlist: int = 40 # older snapshots are pruned
 
     @property
