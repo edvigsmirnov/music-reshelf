@@ -27,6 +27,7 @@ const S = {
   viewSort: null,       // {key, desc}
   searchKind: "songs",
   artist: null,         // discography shown in the panel: {browseId,name,thumb,releases:[...],fetched_at}
+  album: null,          // release shown in the panel: {browseId,title,artists,releaseType,year,thumb,tracks:[...]}
   jobs: new Map(),
   pollTimer: null,
   drag: null,           // payload of the current drag (dataTransfer is unreadable during dragover)
@@ -43,6 +44,16 @@ const fold = (s) => String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").to
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const img = (src, cls = "") => src ? `<img src="${esc(src)}" loading="lazy" alt="" class="${cls}" referrerpolicy="no-referrer">` : `<span class="noimg ${cls}"></span>`;
 const typeBadge = (t) => t === "MUSIC_VIDEO_TYPE_OMV" ? `<span class="badge">video</span>` : t === "MUSIC_VIDEO_TYPE_UGC" ? `<span class="badge">upload</span>` : "";
+
+// Artist names of a track or release as links that open the artist in the panel; a name without an id stays text.
+// A track cached without artistNames links its whole artists text when it has exactly one artist id.
+function artistLinksHtml(item) {
+  const names = item.artistNames?.length ? item.artistNames : [item.artists];
+  const ids = item.artistIds || [];
+  if (names.length !== ids.length) return esc(item.artists);
+  return names.map((name, n) => ids[n] ? `<a class="ref" data-go-artist="${esc(ids[n])}">${esc(name)}</a>` : esc(name)).join(", ");
+}
+const albumLinkHtml = (t) => t.albumId ? `<a class="ref" data-go-album="${esc(t.albumId)}">${esc(t.album)}</a>` : esc(t.album);
 
 async function api(method, url, body) {
   let r;
@@ -448,11 +459,13 @@ function showPlaylist(playlist, keepSel) {
   loadYears();
 }
 
-// Looks up the albums of the shown playlist whose release year is not cached yet: one read at a time with a pause
-// between reads, so a large playlist never fires a burst of requests. Albums stay cached, so each is read once.
+// Looks up the albums of the shown playlist whose release year is not cached yet: one read at a time, so a large
+// playlist never fires a burst of requests. Albums stay cached, so each is read once. The server sends one YouTube
+// request at a time, so the loop waits while an edit is queued or running: the edit waits for at most one lookup.
 // Every few albums, and at the end, the cached playlist is read again for the server's year-sort ranks; that
 // render, another playlist or a newer reply starts a new loop, which ends this one.
-const YEAR_LOOKUP_GAP_MS = 500;
+const YEAR_LOOKUP_GAP_MS = 100;
+const EDIT_WAIT_POLL_MS = 250;
 const YEAR_LOOKUPS_PER_RELOAD = 20;
 const YEAR_LOOKUP_MAX_FAILURES_IN_ROW = 3;
 const failedAlbums = new Set();   // lookups that failed; retried only after a page reload
@@ -465,6 +478,9 @@ async function loadYears() {
   if (!todo.length) return;
   let failuresInRow = 0;
   for (const [n, albumId] of todo.entries()) {
+    while (run === yearLookupRun && (jobsActive() || S.pending.size)) {
+      await new Promise((resolve) => setTimeout(resolve, EDIT_WAIT_POLL_MS));
+    }
     if (run !== yearLookupRun) return;
     $("#pl-years").textContent = ` · looking up release years: ${pending.length - n} album(s) left`;
     try {
@@ -611,8 +627,8 @@ function rowHtml({ t, i, key }) {
       <td class="c-chk"><input type="checkbox" tabindex="-1" ${S.sel.has(key) ? "checked" : ""}></td>
       <td class="c-n"><span class="n">${i + 1}</span><button class="play" tabindex="-1" title="Play in YouTube Music (new tab)">▶</button></td>
       <td class="c-title"><div class="t-cell">${img(t.thumb)}<span class="t-title" title="${esc(t.title)}">${esc(t.title)}${t.explicit ? `<span class="badge e">E</span>` : ""}${typeBadge(t.videoType)}</span></div></td>
-      <td class="c-artist" title="${esc(t.artists)}">${esc(t.artists)}</td>
-      <td class="c-album" title="${esc(t.album)}">${esc(t.album)}</td>
+      <td class="c-artist" title="${esc(t.artists)}">${artistLinksHtml(t)}</td>
+      <td class="c-album" title="${esc(t.album)}">${albumLinkHtml(t)}</td>
       <td class="c-year">${esc(t.year ?? "")}</td>
       <td class="c-like">${heartCell(t, key)}</td>
       <td class="c-dur">${t.duration ? fmtDur(t.duration) : ""}</td>
@@ -734,7 +750,7 @@ $("#tbody").addEventListener("click", (e) => {
 });
 $("#tbody").addEventListener("dblclick", (e) => {
   const tr = e.target.closest("tr.row");
-  if (!tr || e.target.closest(".heart, .play")) return;
+  if (!tr || e.target.closest(".heart, .play, .ref")) return;
   playTrack(+tr.dataset.i);
 });
 
@@ -1136,15 +1152,23 @@ $("#search-form").onsubmit = (e) => { e.preventDefault(); runSearch(); };
 
 // Panel items by key: search results by their index, artist releases by their browseId.
 const searchCache = new Map();
-let searchResults = [];   // the last search's results, shown again when leaving an artist's discography
-// Search and discography share the panel: only the reply to the newest of them fills it.
+let searchResults = null;  // the last search's results, shown again when going back from an artist or a release
+const PANEL_HINT = $("#results").innerHTML;  // shown before the first search
+// Search, discography and release share the panel: only the reply to the newest of them fills it.
 let panelRun = 0;
+// What the panel shows or loads, {artist: channelId} or {album: browseId}; null for search results. The views
+// before it wait in panelHistory for the Back button.
+let panelView = null;
+const panelHistory = [];
 
 const runSearch = guard(async () => {
   const q = $("#search-q").value.trim();
   if (!q) return;
   const run = ++panelRun;
   S.artist = null;
+  S.album = null;
+  panelView = null;
+  panelHistory.length = 0;
   $("#results").innerHTML = `<div class="pad muted">Searching…</div>`;
   const results = await api("GET", `/api/search?q=${encodeURIComponent(q)}&kind=${S.searchKind}`);
   if (run !== panelRun) return;
@@ -1156,12 +1180,12 @@ const runSearch = guard(async () => {
 // "album", "EP", "single", ... as a word inside a sentence
 const releaseWord = (r) => r.albumType === "EP" ? "EP" : (r.albumType || "album").toLowerCase();
 
-function albumItemHtml(key, r, sub) {
+function albumItemHtml(key, r, subHtml) {
   const kind = releaseWord(r);
   return `
     <div class="r-item album" draggable="true" data-r="${esc(key)}" title="Click to show tracks · drag to add the whole ${kind}">
       ${img(r.thumb)}
-      <div class="r-main"><div class="r-title">${esc(r.title)}</div><div class="r-sub">${esc(sub)}<span class="rel-status" data-status="${esc(key)}"></span></div></div>
+      <div class="r-main"><div class="r-title">${esc(r.title)}</div><div class="r-sub">${subHtml}<span class="rel-status" data-status="${esc(key)}"></span></div></div>
       <button class="icon-btn" data-add="${esc(key)}" title="Add whole ${kind}">＋</button>
     </div><div class="r-album-tracks" id="alb-${esc(key)}" hidden></div>`;
 }
@@ -1232,10 +1256,11 @@ function updatePanelMarks() {
 }
 
 function renderSearchResults() {
+  if (!searchResults) { $("#results").innerHTML = PANEL_HINT; return; }
   searchResults.forEach((r, i) => searchCache.set(String(i), r));
   if (!searchResults.length) { $("#results").innerHTML = `<div class="pad muted">No results.</div>`; return; }
   $("#results").innerHTML = searchResults.map((r, i) => {
-    if (r.type === "album") return albumItemHtml(String(i), r, [r.albumType, r.artists, r.year].filter(Boolean).join(" · "));
+    if (r.type === "album") return albumItemHtml(String(i), r, [esc(r.albumType), artistLinksHtml(r), esc(r.year)].filter(Boolean).join(" · "));
     if (r.type === "artist") return `
       <div class="r-item artist" data-artist="${i}" title="Show all releases">
         ${img(r.thumb)}
@@ -1245,7 +1270,7 @@ function renderSearchResults() {
     return `
     <div class="r-item" draggable="true" data-r="${i}">
       ${img(r.thumb)}
-      <div class="r-main"><div class="r-title">${esc(r.title)}${typeBadge(r.videoType)}<span data-mark></span></div><div class="r-sub">${esc([r.artists, r.album].filter(Boolean).join(" · "))}${r.duration ? " · " + fmtDur(r.duration) : ""}</div></div>
+      <div class="r-main"><div class="r-title">${esc(r.title)}${typeBadge(r.videoType)}<span data-mark></span></div><div class="r-sub">${[artistLinksHtml(r), albumLinkHtml(r)].filter(Boolean).join(" · ")}${r.duration ? " · " + fmtDur(r.duration) : ""}</div></div>
       <button class="icon-btn" data-add="${i}" title="Add to current playlist">＋</button>
     </div>`;
   }).join("");
@@ -1266,7 +1291,7 @@ function renderAlbumTracks(key, tracks) {
   return `<div class="r-album-bar"><button class="btn small" data-addall="${esc(key)}">＋ Add all ${tracks.length}</button><span class="muted small">or drag the ${kind} or single tracks</span></div>` +
     tracks.map((t, ti) => `<div class="r-item" draggable="true" data-at="${esc(key)}:${ti}">
       <span class="r-num">${ti + 1}</span>
-      <div class="r-main"><div class="r-title">${esc(t.title)}<span data-mark></span></div><div class="r-sub">${esc(t.artists)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div></div>
+      <div class="r-main"><div class="r-title">${esc(t.title)}<span data-mark></span></div><div class="r-sub">${artistLinksHtml(t)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div></div>
       <button class="icon-btn" data-addt="${esc(key)}:${ti}" title="Add">＋</button></div>`).join("");
 }
 
@@ -1287,15 +1312,71 @@ const discoPrefs = Object.assign({ type: "all", newestFirst: true, unfolded: fal
   JSON.parse(localStorage.getItem("reshelf.disco") || "{}"));
 const saveDiscoPrefs = () => localStorage.setItem("reshelf.disco", JSON.stringify(discoPrefs));
 
+// Opens an artist or a release in the panel from a link or a search result; Back returns to what it showed.
+function showInPanel(view) {
+  setPanelOpen(true);
+  if (panelView && panelView.artist === view.artist && panelView.album === view.album) return;
+  if (panelView) panelHistory.push(panelView);
+  openPanelView(view);
+}
+
+function panelBack() {
+  const previous = panelHistory.pop();
+  if (previous) return openPanelView(previous);
+  panelView = null;
+  S.artist = null;
+  S.album = null;
+  releaseLoadRun++;
+  panelRun++;
+  renderSearchResults();
+}
+
+function openPanelView(view) {
+  panelView = view;
+  $("#results").scrollTop = 0;
+  return view.artist ? openArtist(view.artist) : openAlbum(view.album);
+}
+
+const backButtonHtml = () =>
+  `<button class="icon-btn" data-disco="back" title="${panelHistory.length ? "Back" : "Back to search results"}">‹</button>`;
+
 const openArtist = guard(async (channelId, { refresh = false } = {}) => {
   const run = ++panelRun;
   if (!refresh) $("#results").innerHTML = `<div class="pad muted">Loading discography…</div>`;
   const artist = await api("GET", `/api/artists/${encodeURIComponent(channelId)}${refresh ? "?refresh=true" : ""}`);
   if (run !== panelRun) return;
+  S.album = null;
   S.artist = artist;
   renderArtist();
   if (!refresh && Date.now() / 1000 - artist.fetched_at > ARTIST_MAX_AGE_SECONDS) openArtist(channelId, { refresh: true });
 });
+
+const openAlbum = guard(async (browseId) => {
+  const run = ++panelRun;
+  releaseLoadRun++;
+  $("#results").innerHTML = `<div class="pad muted">Loading tracks…</div>`;
+  const album = await api("GET", `/api/albums/${encodeURIComponent(browseId)}`);
+  if (run !== panelRun) return;
+  S.artist = null;
+  S.album = album;
+  renderAlbum();
+});
+
+// One release with its tracks; the head drags the whole release, like a release row in the search results.
+function renderAlbum() {
+  const a = S.album;
+  const key = a.browseId;
+  const r = { type: "album", browseId: key, title: a.title, albumType: a.releaseType, artists: a.artists, year: a.year, thumb: a.thumb, tracks: a.tracks };
+  searchCache.set(key, r);
+  $("#results").innerHTML = `
+    <div class="disco-head album-head" draggable="true" data-r="${esc(key)}" title="Drag to add the whole ${releaseWord(r)}">
+      ${backButtonHtml()}
+      ${img(a.thumb)}
+      <div class="r-main"><div class="r-title disco-name">${esc(a.title)}</div><div class="r-sub">${[esc(a.releaseType), artistLinksHtml(a), esc(a.year)].filter(Boolean).join(" · ")}<span class="rel-status" data-status="${esc(key)}"></span></div></div>
+    </div>
+    <div class="r-album-tracks">${renderAlbumTracks(key, a.tracks)}</div>`;
+  updatePanelMarks();
+}
 
 // Releases of the chosen type by year; within a year albums, then EPs, then singles; releases without a year last.
 function visibleReleases() {
@@ -1325,7 +1406,7 @@ function renderArtist() {
   }
   $("#results").innerHTML = `
     <div class="disco-head">
-      <button class="icon-btn" data-disco="back" title="Back to search results">‹</button>
+      ${backButtonHtml()}
       ${img(a.thumb)}
       <div class="r-main"><div class="r-title disco-name">${esc(a.name)}</div><div class="r-sub">${a.releases.length} releases · updated ${esc(ago(a.fetched_at))}</div></div>
       <button class="icon-btn" data-disco="refresh" title="Reload the discography from YouTube Music">↻</button>
@@ -1339,7 +1420,7 @@ function renderArtist() {
       </div>
       <div class="disco-missing" id="disco-missing"></div>
     </div>` +
-    (releases.length ? releases.map((r) => albumItemHtml(r.browseId, searchCache.get(r.browseId), [r.releaseType, r.year].filter(Boolean).join(" · "))).join("")
+    (releases.length ? releases.map((r) => albumItemHtml(r.browseId, searchCache.get(r.browseId), esc([r.releaseType, r.year].filter(Boolean).join(" · ")))).join("")
       : `<div class="pad muted">No releases of this type.</div>`);
   updatePanelMarks();
   loadReleases(releases.map((r) => r.browseId));
@@ -1400,13 +1481,13 @@ function addTracksToCurrent(tracks, label) {
 
 $("#results").addEventListener("click", (e) => {
   const artistItem = e.target.closest("[data-artist]");
-  if (artistItem) return openArtist(searchCache.get(artistItem.dataset.artist).browseId);
+  if (artistItem) return showInPanel({ artist: searchCache.get(artistItem.dataset.artist).browseId });
   const typeChip = e.target.closest("[data-type]");
   if (typeChip) { discoPrefs.type = typeChip.dataset.type; saveDiscoPrefs(); return renderArtist(); }
   const control = e.target.closest("[data-disco]");
   if (!control) return;
   const action = control.dataset.disco;
-  if (action === "back") { S.artist = null; releaseLoadRun++; panelRun++; return renderSearchResults(); }
+  if (action === "back") return panelBack();
   if (action === "refresh") return openArtist(S.artist.browseId, { refresh: true });
   if (action === "addmissing") return guard(addTracksToCurrent)(allMissingTracks(), `missing songs of ${S.artist.name}`);
   if (action === "order") discoPrefs.newestFirst = !discoPrefs.newestFirst;
@@ -1461,8 +1542,17 @@ $("#results").addEventListener("click", guard(async (e) => {
   }
 }));
 
+// A click on an artist or album name opens it in the panel instead of selecting, expanding or playing what holds it.
+// Ctrl, Cmd and Shift clicks still select table rows.
+document.addEventListener("click", (e) => {
+  const ref = e.target.closest(".ref");
+  if (!ref || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.stopPropagation();
+  showInPanel(ref.dataset.goArtist ? { artist: ref.dataset.goArtist } : { album: ref.dataset.goAlbum });
+}, true);
+
 $("#results").addEventListener("dragstart", (e) => {
-  const el = e.target.closest(".r-item");
+  const el = e.target.closest(".r-item, .album-head");
   if (!el) return;
   if (el.dataset.at) {
     const [ai, ti] = el.dataset.at.split(":");

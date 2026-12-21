@@ -96,6 +96,14 @@ def test_track_normalisation():
     assert track_from_ytm({"videoId": "v", "title": "x", "album": None, "artists": None}).album == ""
 
 
+def test_track_pairs_each_artist_name_with_its_id_and_skips_nameless_artists():
+    t = track_from_ytm({"videoId": "v", "title": "x", "artists": [
+        {"name": "Kedr Livanskiy", "id": "UCk"}, {"name": "Flaty", "id": None}, {"id": "UCnameless"}]})
+
+    assert (t.artists, t.artistNames, t.artistIds) == (
+        "Kedr Livanskiy, Flaty", ["Kedr Livanskiy", "Flaty"], ["UCk", ""])
+
+
 @pytest.mark.parametrize("item, status", [({"likeStatus": "LIKE"}, "LIKE"),
                                           ({"likeStatus": "INDIFFERENT"}, "INDIFFERENT"),
                                           ({}, ""), ({"likeStatus": None}, "")])
@@ -269,6 +277,28 @@ def test_artist_search_returns_name_and_channel_id(backend, monkeypatch):
     ])
     assert backend.search("kedr", "artists") == [
         {"type": "artist", "browseId": "UCk", "name": "Kedr Livanskiy", "thumb": "t60"}]
+
+
+def test_album_search_result_carries_artist_names_and_ids(backend, monkeypatch):
+    monkeypatch.setattr(backend.yt, "search", lambda q, filter=None, limit=None: [
+        {"resultType": "album", "title": "Ariadna", "browseId": "MPREb_a2", "type": "Album", "year": "2017",
+         "artists": [{"name": "Kedr Livanskiy", "id": "UCk"}, {"name": "Flaty", "id": "UCf"}]}])
+
+    [album] = backend.search("ariadna", "albums")
+
+    assert (album["artists"], album["artistNames"], album["artistIds"]) == (
+        "Kedr Livanskiy, Flaty", ["Kedr Livanskiy", "Flaty"], ["UCk", "UCf"])
+
+
+def test_get_album_carries_album_artist_names_and_ids(backend, monkeypatch):
+    monkeypatch.setattr(backend.yt, "get_album", lambda bid: {
+        "title": "Ariadna", "type": "Album", "year": "2017", "artists": [{"name": "Kedr Livanskiy", "id": "UCk"}],
+        "tracks": [{"videoId": "v1", "title": "Ariadna", "artists": [{"name": "Kedr Livanskiy", "id": "UCk"}]}]})
+
+    album = backend.get_album("MPREb_a2")
+
+    assert (album.artists, album.artistNames, album.artistIds) == ("Kedr Livanskiy", ["Kedr Livanskiy"], ["UCk"])
+    assert [(t.artistNames, t.artistIds) for t in album.tracks] == [(["Kedr Livanskiy"], ["UCk"])]
 
 
 def test_get_artist_reads_full_shelves_and_types_untyped_albums(backend, monkeypatch):

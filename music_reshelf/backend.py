@@ -41,8 +41,9 @@ class AuthError(BackendError):
 class Track:
     videoId: str
     title: str
-    artists: str = ""
-    artistIds: list[str] = field(default_factory=list)
+    artists: str = ""                                          # the names in artistNames, joined with ", "
+    artistNames: list[str] = field(default_factory=list)
+    artistIds: list[str] = field(default_factory=list)         # one per name in artistNames; "" when it has none
     album: str = ""
     albumId: str = ""
     duration: int = 0            # seconds
@@ -90,6 +91,8 @@ class Album:
     thumb: str
     tracks: list[Track]
     releaseType: str = ""        # "Album", "EP", "Single", ... as YouTube Music labels it
+    artistNames: list[str] = field(default_factory=list)
+    artistIds: list[str] = field(default_factory=list)         # one per name in artistNames; "" when it has none
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -152,11 +155,10 @@ def _thumb(item: dict[str, Any]) -> str:
     return thumbs[-1].get("url", "")
 
 
-def _artists(item: dict[str, Any]) -> tuple[str, list[str]]:
-    arts = item.get("artists") or []
-    names = [a.get("name", "") for a in arts if a and a.get("name")]
-    ids = [a.get("id") or "" for a in arts if a]
-    return ", ".join(names), ids
+def _artists(item: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The item's artist names and their ids, pairwise; an artist without a name is left out."""
+    arts = [a for a in item.get("artists") or [] if a and a.get("name")]
+    return [a["name"] for a in arts], [a.get("id") or "" for a in arts]
 
 
 def track_from_ytm(item: dict[str, Any]) -> Track | None:
@@ -171,7 +173,8 @@ def track_from_ytm(item: dict[str, Any]) -> Track | None:
     return Track(
         videoId=vid,
         title=item.get("title") or "",
-        artists=names,
+        artists=", ".join(names),
+        artistNames=names,
         artistIds=ids,
         album=(album.get("name") if isinstance(album, dict) else str(album)) or "",
         albumId=(album.get("id") if isinstance(album, dict) else "") or "",
@@ -361,9 +364,9 @@ class YTMBackend:
             elif kind == "albums":
                 if not r.get("browseId"):
                     continue
-                names, _ = _artists(r)
+                names, ids = _artists(r)
                 out.append({"type": "album", "browseId": r["browseId"], "title": r.get("title") or "",
-                            "artists": names, "year": str(r.get("year") or ""), "thumb": _thumb(r),
+                            "artists": ", ".join(names), "artistNames": names, "artistIds": ids, "year": str(r.get("year") or ""), "thumb": _thumb(r),
                             "albumType": r.get("type") or ""})
             else:
                 t = track_from_ytm(r)
@@ -373,7 +376,7 @@ class YTMBackend:
 
     def get_album(self, browse_id: str) -> Album:
         raw = self._call(self.yt.get_album, browse_id)
-        names, _ = _artists(raw)
+        names, ids = _artists(raw)
         tracks = []
         for item in raw.get("tracks") or []:
             t = track_from_ytm(item)
@@ -382,9 +385,9 @@ class YTMBackend:
                     t.album = raw.get("title") or ""
                     t.albumId = browse_id
                 tracks.append(t)
-        return Album(browseId=browse_id, title=raw.get("title") or "", artists=names,
+        return Album(browseId=browse_id, title=raw.get("title") or "", artists=", ".join(names),
                      year=str(raw.get("year") or ""), thumb=_thumb(raw), tracks=tracks,
-                     releaseType=raw.get("type") or "")
+                     releaseType=raw.get("type") or "", artistNames=names, artistIds=ids)
 
     def get_artist(self, channel_id: str) -> Artist:
         """The artist's whole discography: every album, EP and single, in YouTube Music's order."""

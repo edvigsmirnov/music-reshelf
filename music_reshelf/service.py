@@ -117,7 +117,8 @@ class Library:
         if a is None:
             a = self.backend.get_album(browse_id)
             self.store.save_album(a)
-        return {"browseId": a.browseId, "title": a.title, "artists": a.artists, "year": a.year,
+        return {"browseId": a.browseId, "title": a.title, "artists": a.artists, "artistNames": a.artistNames,
+                "artistIds": a.artistIds, "year": a.year,
                 "releaseType": a.releaseType, "thumb": a.thumb, "tracks": [_track_dict(t) for t in a.tracks]}
 
     def artist(self, channel_id: str, refresh: bool = False) -> dict[str, Any]:

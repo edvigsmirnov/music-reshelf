@@ -634,6 +634,27 @@ def test_other_version_of_song_shares_song_key_but_not_video_id(env):
     assert ep["tracks"][3]["songKey"] not in {t["songKey"] for t in album["tracks"]}
 
 
+def test_album_artist_ids_open_the_artists_named_beside_them(env):
+    lib, _ = env
+
+    ep = lib.album("MPREb_ep00")
+
+    assert ep["artistNames"] == ["Radiohead"]
+    assert [lib.artist(i)["name"] for i in ep["artistIds"]] == ep["artistNames"]
+    interlude = ep["tracks"][-1]
+    assert interlude["artistNames"] == ["Radiohead", "Daft Punk"]
+    assert [lib.artist(i)["name"] for i in interlude["artistIds"]] == interlude["artistNames"]
+
+
+def test_playlist_track_ids_open_their_artist_and_album(env):
+    lib, fake = env
+    tracks = lib.playlist(owned_ids(fake)[0])["tracks"]
+    track = next(t for t in tracks if t["albumId"])
+
+    assert [lib.artist(i)["name"] for i in track["artistIds"]] == track["artistNames"] == [track["artists"]]
+    assert lib.album(track["albumId"])["title"] == track["album"]
+
+
 def test_playlist_and_search_tracks_carry_song_key(env):
     lib, fake = env
     pid = owned_ids(fake)[0]

@@ -108,29 +108,41 @@ class FakeBackend:
         self.order.append(pid)
 
     def _build_artists(self) -> None:
-        """Gives every artist an EP and a single holding other versions of album songs.
+        """Gives every artist a channel id, and an EP and a single holding other versions of album songs. The
+        EP's interlude features the next artist, so some tracks have two artists.
 
         Runs after the library is built and uses neither the rng nor the id counter, so the
         seeded catalog and playlists stay the same."""
+        ids = {artist: f"UCfake{n:02d}" for n, (artist, _) in enumerate(_ARTISTS)}
+        self.artists = {cid: artist for artist, cid in ids.items()}
+        for item in [*self.catalog.values(), *self.albums.values()]:
+            item.artistNames, item.artistIds = [item.artists], [ids[item.artists]]
         for n, (artist, albums) in enumerate(_ARTISTS):
-            self.artists[f"UCfake{n:02d}"] = artist
             first = next(a for a in self.albums.values() if a.artists == artist and a.title == albums[0])
             year = int(first.year)
             ep_titles = [t.title for t in first.tracks[:3]] + [f"{artist} Interlude"]
-            self._add_release(f"MPREb_ep{n:02d}", f"{albums[0]} Sessions", artist, str(year + 1), "EP", ep_titles)
-            self._add_release(f"MPREb_sg{n:02d}", first.tracks[3].title, artist, str(year), "Single",
+            ep = self._add_release(f"MPREb_ep{n:02d}", f"{albums[0]} Sessions", artist, ids[artist],
+                                   str(year + 1), "EP", ep_titles)
+            self._add_release(f"MPREb_sg{n:02d}", first.tracks[3].title, artist, ids[artist], str(year), "Single",
                               [first.tracks[3].title])
+            guest = _ARTISTS[(n + 1) % len(_ARTISTS)][0]
+            interlude = ep.tracks[-1]
+            interlude.artistNames.append(guest)
+            interlude.artistIds.append(ids[guest])
+            interlude.artists = ", ".join(interlude.artistNames)
 
-    def _add_release(self, bid: str, title: str, artist: str, year: str, release_type: str,
-                     track_titles: list[str]) -> None:
+    def _add_release(self, bid: str, title: str, artist: str, artist_id: str, year: str, release_type: str,
+                     track_titles: list[str]) -> Album:
         tracks = []
         for i, track_title in enumerate(track_titles, 1):
             vid = f"{bid}_v{i}"
-            self.catalog[vid] = Track(videoId=vid, title=track_title, artists=artist, album=title, albumId=bid,
+            self.catalog[vid] = Track(videoId=vid, title=track_title, artists=artist, artistNames=[artist],
+                                      artistIds=[artist_id], album=title, albumId=bid,
                                       duration=180 + 10 * i, videoType="MUSIC_VIDEO_TYPE_ATV")
             tracks.append(self.catalog[vid])
         self.albums[bid] = Album(browseId=bid, title=title, artists=artist, year=year, thumb="", tracks=tracks,
-                                 releaseType=release_type)
+                                 releaseType=release_type, artistNames=[artist], artistIds=[artist_id])
+        return self.albums[bid]
 
     def _tick(self, name: str) -> None:
         self.calls.append(name)
@@ -232,7 +244,7 @@ class FakeBackend:
                         for cid, name in self.artists.items() if q in name.lower()]
             if kind == "albums":
                 return [{"type": "album", "browseId": a.browseId, "title": a.title, "artists": a.artists,
-                         "year": a.year, "thumb": "", "albumType": a.releaseType}
+                         "artistNames": a.artistNames, "artistIds": a.artistIds, "year": a.year, "thumb": "", "albumType": a.releaseType}
                         for a in self.albums.values()
                         if q in a.title.lower() or q in a.artists.lower()][:40]
             hits = [t for t in self.catalog.values()

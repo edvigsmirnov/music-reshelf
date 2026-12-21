@@ -259,6 +259,9 @@ body.dragging .drop-end { opacity: 1; }
 .r-chevron { color: var(--muted); font-size: 20px; padding: 0 6px; }
 .disco-head { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .disco-head img, .disco-head .noimg { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex: none; background: var(--bg3); }
+.album-head { cursor: grab; }
+.album-head img, .album-head .noimg { border-radius: 6px; }
+.album-head .r-sub { white-space: normal; }  /* keeps the "missing" button in a narrow panel */
 .disco-name { font-weight: 600; font-size: 15px; }
 .disco-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; background: var(--bg2); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -275,6 +278,8 @@ body.dragging .drop-end { opacity: 1; }
 .ok-text { color: var(--ok); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--sel-line); font: inherit; cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
+.ref { color: inherit; cursor: pointer; }
+.ref:hover { color: var(--text); text-decoration: underline; }
 .r-num { width: 22px; color: var(--muted); font-size: 12px; text-align: right; flex: none; }
 
 .dock { position: fixed; right: 16px; bottom: 16px; width: 360px; display: flex; flex-direction: column; gap: 8px; z-index: 40; }
