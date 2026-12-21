@@ -41,6 +41,10 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
   launcher and `upgrade_command` is `"<launcher>" self update`. Tests set `PYAPP` to a scratch file.
 - Confirm questions are the app's own dialog (`askConfirm` in `app.js`, over any open dialog); in the browser pane
   answer them by clicking `#confirm-bg [data-answer=yes]` or `[data-answer=no]`.
+- Job cards (`#dock`) and toasts (`#toasts`) move into the open panel's footer, so they never cover its ＋ buttons,
+  and back to `body` while the panel is closed or a dialog shows (`placeNotices` in `app.js`). A new way of showing
+  or hiding a dialog calls `placeNotices`, as `openModal`, `closeModal` and `askConfirm` do. While a job runs, the
+  page asks before it is left, which blocks a headless browser's next navigation: probes wait for jobs to end.
 
 ## Release
 
