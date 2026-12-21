@@ -9,6 +9,7 @@ Safety rules followed by every edit:
 
 from __future__ import annotations
 
+import itertools
 import json
 import random
 import threading
@@ -74,9 +75,11 @@ class Library:
         self.store = store
         self.jobs = jobs
         self.cfg = cfg
-        # Start time of the read each cached playlist came from: a read that started earlier, and finished
-        # after it on another connection, is older and must not replace it.
-        self._cached_read_started: dict[str, float] = {}
+        # Reads are numbered in the order they start; a counter, since two reads can start in one tick of a coarse
+        # clock (about 15.6 ms on Windows). Per cached playlist, the number of the read it came from: a read that
+        # started earlier, and finished after it on another connection, is older and must not replace it.
+        self._read_numbers = itertools.count(1)
+        self._cached_read_number: dict[str, int] = {}
         self._cache_lock = threading.Lock()
         # The last read on the edit connection that showed a job's edit, with that job and the `time.monotonic()`
         # it was kept at; worker thread only.
@@ -114,12 +117,13 @@ class Library:
             # Every write is followed by a read here or fails its job, so only a failed job can leave a kept read
             # that predates one of its writes, and `_start_read` takes reads of done jobs only.
             self._verified = None
-        started = time.monotonic()
+        with self._cache_lock:
+            number = next(self._read_numbers)
         pl = (connection or self.backend).get_playlist(pid)
         with self._cache_lock:
-            if started < self._cached_read_started.get(pid, 0.0):
+            if number < self._cached_read_number.get(pid, 0):
                 return self.store.cached_playlist(pid) or pl
-            self._cached_read_started[pid] = started
+            self._cached_read_number[pid] = number
             self.store.save_playlist(pl)
         return pl
 

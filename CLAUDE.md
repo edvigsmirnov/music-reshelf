@@ -91,7 +91,8 @@ distribution and command `music-reshelf`. Git repository on `main`, remote `orig
   1; 8 added little. Every request times out after 10 s (`request_timeout_s`); `_call` retries reads, and a write
   that was sent fails instead, since a repeat could apply it twice.
 - Parallel reads of one playlist can end out of order: `_fresh` keeps a read only when it started after the cached
-  copy's read (`_cached_read_started`), else returns the cached copy.
+  copy's read (`_cached_read_number`), else returns the cached copy. Reads are ordered by a counter, not a clock:
+  Windows' monotonic clock moves in steps of about 15.6 ms, so reads in one step would tie.
 - A job's first read reuses the previous job's verify read of the same playlist when that job ended `done` and the
   read is under `verified_read_reuse_seconds` (1 s, monotonic clock) old (`_start_read`): each queued edit after the
   first costs one full read instead of two. Any read on the edit connection drops the kept read.
